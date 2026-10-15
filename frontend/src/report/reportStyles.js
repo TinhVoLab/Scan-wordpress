@@ -181,7 +181,7 @@ table.mini th { text-align: left; font-size: 7pt; letter-spacing: .12em; text-tr
   font-weight: 600; padding: 1.8mm 2.5mm 1.8mm 0; border-bottom: 1px solid var(--navy); }
 table.mini td { padding: 2mm 2.5mm 2mm 0; border-bottom: 1px solid var(--rule); vertical-align: top; }
 table.mini tr { break-inside: avoid; }
-td.yes { color: var(--sev-low); font-weight: 600; } td.no { color: var(--sev-critical); font-weight: 600; }
+.yes { color: var(--sev-low); font-weight: 600; } .no { color: var(--sev-critical); font-weight: 600; }
 .checklist { margin: 0; padding-left: 4.5mm; columns: 2; column-gap: 10mm; }
 .checklist li { margin-bottom: 1.2mm; break-inside: avoid; }
 

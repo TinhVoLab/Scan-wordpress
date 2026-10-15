@@ -25,6 +25,7 @@ from socket import timeout
 from typing import Dict, List, Tuple, Optional, Any
 from backend.seo_analyzer import SEOAnalyzer
 from backend.asset_mapper import AssetMapper
+from backend import wp_vulns
 
 try:
     import requests
@@ -55,53 +56,58 @@ RISK_WEIGHTS = {
     "info": 0
 }
 
+# "severity" is the rating when the header is missing (OWASP / Mozilla Observatory practice)
 SECURITY_HEADERS = {
     "Strict-Transport-Security": {
+        "severity": "medium",
         "name": "HTTP Strict Transport Security (HSTS)",
         "description": "Forces HTTPS connections",
         "recommendation": "max-age=31536000; includeSubDomains; preload"
     },
     "Content-Security-Policy": {
+        "severity": "medium",
         "name": "Content Security Policy (CSP)",
         "description": "Mitigates XSS and data injection attacks",
         "recommendation": "default-src 'self'; script-src 'self'; object-src 'none'"
     },
     "X-Content-Type-Options": {
+        "severity": "low",
         "name": "X-Content-Type-Options",
         "description": "Prevents MIME type sniffing",
         "recommendation": "nosniff"
     },
     "X-Frame-Options": {
+        "severity": "medium",
         "name": "X-Frame-Options",
         "description": "Protects against clickjacking",
         "recommendation": "DENY or SAMEORIGIN"
     },
-    "X-XSS-Protection": {
-        "name": "X-XSS-Protection (Legacy)",
-        "description": "Legacy XSS filter (modern browsers use CSP)",
-        "recommendation": "0 (disabled, rely on CSP instead)"
-    },
     "Referrer-Policy": {
+        "severity": "low",
         "name": "Referrer-Policy",
         "description": "Controls referrer information leakage",
         "recommendation": "strict-origin-when-cross-origin or no-referrer"
     },
     "Permissions-Policy": {
+        "severity": "low",
         "name": "Permissions-Policy",
         "description": "Controls browser features/APIs",
         "recommendation": "camera=(), microphone=(), geolocation=()"
     },
     "Cross-Origin-Embedder-Policy": {
+        "severity": "info",
         "name": "Cross-Origin-Embedder-Policy (COEP)",
         "description": "Prevents cross-origin resource loading",
         "recommendation": "require-corp"
     },
     "Cross-Origin-Opener-Policy": {
+        "severity": "info",
         "name": "Cross-Origin-Opener-Policy (COOP)",
         "description": "Isolates browsing context",
         "recommendation": "same-origin"
     },
     "Cross-Origin-Resource-Policy": {
+        "severity": "info",
         "name": "Cross-Origin-Resource-Policy (CORP)",
         "description": "Protects against cross-origin read attacks",
         "recommendation": "same-origin"
@@ -561,24 +567,8 @@ class SSLScanner:
                     result["cipher_suite"] = cipher[0] if cipher else "Unknown"
                     result["certificate_valid"] = True
 
-                    if version in ["TLSv1", "TLSv1.1"]:
-                        findings.append(SecurityFinding(
-                            category="Transport Layer Security",
-                            severity="high",
-                            title="Deprecated TLS Version Enabled",
-                            description=f"Server supports {version} which is considered insecure.",
-                            evidence=f"Negotiated protocol: {version}",
-                            remediation="Disable TLS 1.0 and TLS 1.1. Enable TLS 1.2 minimum.",
-                            cwe_id="CWE-326",
-                            cvss_score=7.5
-                        ))
-                        Logger.error(f"Deprecated TLS version detected: {version}")
-                    elif version == "TLSv1.2":
-                        result["supports_tls_1_2"] = True
-                        Logger.warning("TLS 1.2 detected - consider upgrading to TLS 1.3")
-                    elif version == "TLSv1.3":
-                        result["supports_tls_1_3"] = True
-                        Logger.success("TLS 1.3 supported")
+                    # Old protocol support is probed per version below; the negotiated
+                    # version is always the highest both sides share, so it cannot reveal it.
 
                     if cert:
                         subject = cert.get('subject', ())
@@ -692,8 +682,87 @@ class SSLScanner:
             ))
             Logger.warning(f"SSL scan incomplete: {e}")
 
+        SSLScanner.probe_protocols(domain, result, findings)
         return result
 
+    # (label, TLSVersion) pairs probed one at a time
+    PROTOCOLS = [
+        ("TLS 1.0", ssl.TLSVersion.TLSv1),
+        ("TLS 1.1", ssl.TLSVersion.TLSv1_1),
+        ("TLS 1.2", ssl.TLSVersion.TLSv1_2),
+        ("TLS 1.3", ssl.TLSVersion.TLSv1_3),
+    ]
+    WEAK_CIPHERS = "RC4:3DES:DES:NULL:EXPORT:aNULL:eNULL:@SECLEVEL=0"
+
+    @staticmethod
+    def _handshake(host: str, version, ciphers: Optional[str] = None, timeout: int = 6, port: int = 443) -> Optional[bool]:
+        """True = server accepted, False = server refused, None = could not be determined
+        (e.g. the local OpenSSL cannot offer that protocol/cipher, or the network failed)."""
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+        try:
+            ctx.minimum_version = version
+            ctx.maximum_version = version
+            if ciphers:
+                ctx.set_ciphers(ciphers)
+            elif version < ssl.TLSVersion.TLSv1_2:
+                ctx.set_ciphers("ALL:@SECLEVEL=0")
+        except (ValueError, ssl.SSLError):
+            return None
+        try:
+            with safe_create_connection((host, port), timeout=timeout) as sock:
+                with ctx.wrap_socket(sock, server_hostname=host):
+                    return True
+        except ssl.SSLError as e:
+            reason = (getattr(e, "reason", "") or str(e)).upper()
+            # Raised by the local library before the server is involved
+            if "NO_PROTOCOLS_AVAILABLE" in reason or "NO_CIPHERS_AVAILABLE" in reason:
+                return None
+            return False
+        except (OSError, ValueError):
+            return None
+
+    @staticmethod
+    def probe_protocols(domain: str, result: Dict, findings: List[SecurityFinding]) -> None:
+        host = domain.split(":")[0]
+        support = {label: SSLScanner._handshake(host, v) for label, v in SSLScanner.PROTOCOLS}
+        result["protocols"] = support
+        result["supports_tls_1_2"] = bool(support.get("TLS 1.2"))
+        result["supports_tls_1_3"] = bool(support.get("TLS 1.3"))
+
+        legacy = [label for label in ("TLS 1.0", "TLS 1.1") if support.get(label)]
+        if legacy:
+            findings.append(SecurityFinding(
+                category="Transport Layer Security",
+                severity="medium",
+                title="Deprecated TLS Version Enabled",
+                description=f"Server still accepts {', '.join(legacy)}, which have known weaknesses.",
+                evidence="Accepted handshakes: " + ", ".join(legacy),
+                remediation="Disable TLS 1.0 and TLS 1.1; allow only TLS 1.2 and TLS 1.3.",
+                cwe_id="CWE-326",
+                cvss_score=5.9
+            ))
+            Logger.error(f"Deprecated TLS versions accepted: {', '.join(legacy)}")
+        if support.get("TLS 1.3"):
+            Logger.success("TLS 1.3 supported")
+        elif support.get("TLS 1.2"):
+            Logger.warning("TLS 1.3 not supported (TLS 1.2 only)")
+
+        weak = SSLScanner._handshake(host, ssl.TLSVersion.TLSv1_2, ciphers=SSLScanner.WEAK_CIPHERS)
+        result["weak_ciphers"] = weak
+        if weak:
+            findings.append(SecurityFinding(
+                category="Transport Layer Security",
+                severity="medium",
+                title="Weak Cipher Suites Accepted",
+                description="Server negotiates obsolete ciphers (RC4, 3DES, DES, NULL or EXPORT).",
+                evidence="TLS 1.2 handshake succeeded with a weak-only cipher list",
+                remediation="Restrict ciphers to modern AEAD suites (AES-GCM, ChaCha20-Poly1305).",
+                cwe_id="CWE-327",
+                cvss_score=5.9
+            ))
+            Logger.error("Weak cipher suites accepted")
 class HeaderScanner:
     @staticmethod
     def scan(url: str, headers: Dict, findings: List[SecurityFinding]) -> Dict:
@@ -756,24 +825,20 @@ class HeaderScanner:
                     if "max-age=0" in value or "max-age=" not in value:
                         findings.append(SecurityFinding(
                             category="Security Headers",
-                            severity="high",
+                            severity="medium",
                             title="HSTS Misconfigured or Disabled",
                             description="HSTS is disabled or has no max-age.",
                             evidence=f"HSTS: {value}",
                             remediation="Set max-age to at least 31536000 seconds (1 year).",
                             cwe_id="CWE-319",
-                            cvss_score=7.2
+                            cvss_score=5.3
                         ))
             else:
                 result["headers_missing"].append(header_name)
 
-                severity = "medium"
-                if header_name in ["Strict-Transport-Security", "Content-Security-Policy"]:
-                    severity = "high"
-
                 findings.append(SecurityFinding(
                     category="Security Headers",
-                    severity=severity,
+                    severity=info.get("severity", "medium"),
                     title=f"Missing {info['name']}",
                     description=f"{info['description']}",
                     evidence=f"Header '{header_name}' not present in response",
@@ -1675,6 +1740,45 @@ class WordPressQualityAnalyzer:
 
         return result
 
+class WordPressVulnScanner:
+    """Matches WordPress core, plugins and themes against published vulnerabilities."""
+    KIND_LABEL = {"core": "core", "plugin": "plugin", "theme": "theme"}
+
+    @staticmethod
+    def scan(url: str, client: HTTPClient, body: str, core_version: Optional[str], findings: List[SecurityFinding]) -> List[Dict]:
+        Logger.scan("Checking WordPress core, plugins and themes against known vulnerabilities...")
+        parsed = urllib.parse.urlparse(url)
+        base_url = f"{parsed.scheme}://{parsed.netloc}"
+
+        def fetch(u):
+            status, _, text = client.get(u, timeout=10)
+            return status, text
+
+        components = wp_vulns.scan(base_url, body, core_version, fetch)
+        for comp in components:
+            vulns = comp["vulnerabilities"]
+            if not vulns:
+                continue
+            label = f"{comp['name']} {comp['version']}"
+            top = vulns[0]
+            refs = "; ".join(f"{v['cve'] or 'no CVE'}: {v['title']}" for v in vulns[:3])
+            target = f"version {comp['fixed_in']} or later" if comp["fixed_in"] else "the latest version (or replace it if no fix exists)"
+            findings.append(SecurityFinding(
+                category="Vulnerable Component",
+                severity=comp["severity"],
+                title=f"Vulnerable WordPress {WordPressVulnScanner.KIND_LABEL[comp['kind']]}: {label}",
+                description=f"{label} has {len(vulns)} publicly disclosed vulnerabilit{'y' if len(vulns) == 1 else 'ies'}.",
+                evidence=f"{len(vulns)} known: {refs}" + (f" (+{len(vulns) - 3} more)" if len(vulns) > 3 else ""),
+                remediation=f"Update {comp['name']} to {target}.",
+                cwe_id=top["cwe"] or "CWE-1104",
+                cvss_score=top["cvss"],
+            ))
+            Logger.error(f"Vulnerable component: {label} ({len(vulns)} known vulnerabilities)")
+        unknown = [c["name"] for c in components if not c["version"]]
+        if unknown:
+            Logger.info(f"Version not exposed, not assessed: {', '.join(unknown[:8])}")
+        return components
+
 class SecretScanner:
     SECRET_PATTERNS = {
         "Google API Key": r'AIza[0-9A-Za-z-_]{35}',
@@ -2157,8 +2261,9 @@ class ReportGenerator:
             checklist.append(("SSL/TLS Security", ssl_ok, "Valid certificate" if ssl_ok else "Invalid/Expired cert", "Enforce strict HTTPS & auto-renewal."))
             
             headers_res = data.get('headers', {})
-            headers_ok = headers_res.get('header_score', 0) >= 60
-            checklist.append(("Security Headers", headers_ok, f"Score: {headers_res.get('header_score', 0)}/100", "Implement CSP, HSTS, and X-Frame-Options."))
+            h_max = headers_res.get('max_score', 0) or 1
+            headers_ok = headers_res.get('header_score', 0) / h_max >= 0.6
+            checklist.append(("Security Headers", headers_ok, f"Score: {headers_res.get('header_score', 0)}/{h_max}", "Implement CSP, HSTS, and X-Frame-Options."))
             
             xss_res = data.get('xss', {})
             xss_ok = xss_res.get('risk_level', 'low') == 'low'
@@ -2773,6 +2878,8 @@ class WebSecAuditor:
 
         Logger.scan("Phase 6/12: WordPress backend quality analysis" + ("..." if active else " skipped (passive mode)"))
         cms_result = WordPressQualityAnalyzer.scan(target_url, self.client, body, self.findings) if active else {}
+        if active and cms_result.get("detected"):
+            cms_result["components"] = WordPressVulnScanner.scan(target_url, self.client, body, cms_result.get("version"), self.findings)
 
         Logger.scan("Phase 7/12: Secret and API Key exposure analysis...")
         secret_result = SecretScanner.scan(target_url, self.client, body, self.findings)

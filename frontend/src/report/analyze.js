@@ -18,6 +18,8 @@ export const AREAS = [
   { id: 'session', name: 'Đăng nhập & phiên làm việc', categories: ['Session Management', 'Authentication', 'Authentication Bypass / DoS'] },
   { id: 'exposure', name: 'Lộ lọt thông tin & cấu hình', categories: ['Information Disclosure', 'Sensitive Data Exposure', 'Critical Exposure', 'Configuration', 'Web Server Configuration', 'Network Security'] },
   { id: 'injection', name: 'Lỗ hổng chèn mã (Injection/XSS)', categories: ['SQL Injection', 'SQL Injection (Blind)', 'Cross-Site Scripting (XSS)', 'Code Injection', 'Malicious Code Injection'] },
+  // Only scored when WordPress components were actually inventoried
+  { id: 'components', name: 'Plugin, theme và mã nguồn WordPress', categories: ['Vulnerable Component'], requiresComponents: true },
 ];
 
 export function gradeOf(score, worst) {
@@ -25,6 +27,7 @@ export function gradeOf(score, worst) {
   // A critical issue can never be hidden behind a good average
   if (worst === 'critical' && grade < 'D') grade = 'D';
   if (worst === 'high' && grade < 'C') grade = 'C';
+  if (worst === 'medium' && grade === 'A') grade = 'B';
   return grade;
 }
 
@@ -62,7 +65,8 @@ export function analyze(results, previous) {
 
   const counts = Object.fromEntries(SEVERITY_ORDER.map((s) => [s, security.filter((f) => f.severity === s).length]));
 
-  const areas = AREAS.map((a) => {
+  const hasComponents = Boolean(results.cms?.components?.length);
+  const areas = AREAS.filter((a) => !a.requiresComponents || hasComponents).map((a) => {
     const items = security.filter((f) => a.categories.includes(f.category));
     const score = scoreOf(items);
     return { ...a, count: items.length, score, grade: gradeOf(score, worstOf(items)) };

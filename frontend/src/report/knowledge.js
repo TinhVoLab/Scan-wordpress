@@ -42,6 +42,13 @@ export const FINDINGS_KB = [
     effort: '15 phút', owner: OWNER.hosting,
   },
   {
+    match: /Weak Cipher Suites Accepted/i,
+    title: 'Máy chủ chấp nhận bộ mã hoá yếu (RC4, 3DES)',
+    impact: 'Bộ mã hoá lỗi thời có thể bị phá trong một số điều kiện, làm lộ dữ liệu truyền giữa khách hàng và website. Không đạt yêu cầu PCI DSS.',
+    fix: ['Chỉ cho phép bộ mã hoá hiện đại (AES-GCM, ChaCha20-Poly1305) theo cấu hình "Intermediate" của Mozilla.', 'Nếu dùng Cloudflare: bật cấu hình TLS hiện đại trong mục Edge Certificates.'],
+    effort: '15–30 phút', owner: OWNER.hosting,
+  },
+  {
     match: /SSL (Connection Timeout|Scan Incomplete)|SSL\/TLS Connection Error/i,
     title: 'Không kiểm tra được kết nối mã hoá (HTTPS)',
     impact: 'Kết nối HTTPS không ổn định hoặc bị chặn, khách truy cập có thể gặp lỗi khi vào website.',
@@ -93,8 +100,7 @@ export const FINDINGS_KB = [
     effort: '5 phút', owner: OWNER.hosting,
   },
   {
-    match: /Missing (Cross-Origin|X-XSS-Protection)/i,
-    severity: 'low',
+    match: /Missing Cross-Origin/i,
     title: 'Thiếu header cô lập nguồn gốc (Cross-Origin policies)',
     impact: 'Lớp bảo vệ bổ sung giúp cô lập website khỏi các trang khác; mức ảnh hưởng thấp nhưng nên có trong cấu hình chuẩn.',
     fix: ['Bổ sung COOP/CORP phù hợp sau khi kiểm thử (Cross-Origin-Opener-Policy: same-origin-allow-popups).'],
@@ -219,6 +225,24 @@ export const FINDINGS_KB = [
     effort: '1–4 giờ', owner: OWNER.dev,
   },
 
+  // --- Vulnerable components (titles/fixes depend on the component) ---
+  {
+    match: /^Vulnerable WordPress (core|plugin|theme): /i,
+    title: (f) => {
+      const [, kind, comp] = f.title.match(/^Vulnerable WordPress (core|plugin|theme): (.+)$/i) || [];
+      const label = { core: 'Mã nguồn WordPress', plugin: 'Plugin', theme: 'Theme' }[(kind || '').toLowerCase()] || 'Thành phần';
+      return `${label} ${comp} có lỗ hổng đã công bố`;
+    },
+    impact: 'Phiên bản đang dùng có lỗ hổng đã được công bố công khai. Công cụ tấn công tự động quét hàng loạt website để khai thác ngay khi lỗ hổng xuất hiện, nên đây là con đường phổ biến nhất khiến website WordPress bị chiếm quyền hoặc cài mã độc.',
+    fix: (f) => [
+      'Sao lưu đầy đủ website và cơ sở dữ liệu.',
+      (f.remediation || '').replace(/^Update (.+) to version (.+) or later\.$/, 'Cập nhật $1 lên phiên bản $2 trở lên.')
+        .replace(/^Update (.+) to the latest version \(or replace it if no fix exists\)\.$/, 'Cập nhật $1 lên phiên bản mới nhất; nếu chưa có bản vá, thay thế bằng giải pháp khác.'),
+      'Kiểm tra lại website sau khi cập nhật và bật tự động cập nhật bảo mật.',
+    ],
+    effort: '30–60 phút', owner: OWNER.wp,
+  },
+
   // --- WordPress hardening ---
   {
     match: /WordPress User Enumeration|REST API User Leak/i,
@@ -283,9 +307,9 @@ export function enrichFinding(f) {
   return {
     ...f,
     severity,
-    titleVi: rule?.title || cat.title || f.title,
+    titleVi: (typeof rule?.title === 'function' ? rule.title(f) : rule?.title) || cat.title || f.title,
     impact: rule?.impact || f.description,
-    fix: rule?.fix || (f.remediation ? [f.remediation] : []),
+    fix: (typeof rule?.fix === 'function' ? rule.fix(f) : rule?.fix) || (f.remediation ? [f.remediation] : []),
     effort: rule?.effort || 'Cần đánh giá',
     owner: rule?.owner || cat.owner || OWNER.dev,
     deadline: plan.label,

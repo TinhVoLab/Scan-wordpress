@@ -247,6 +247,8 @@ function TechnicalProfile({ results }) {
   const tech = results.recon?.technology_stack || [];
   const cookies = results.cookies || [];
   const roadmap = (results.cms?.improvement_roadmap || []).filter((r) => r.status === 'FAIL');
+  const components = results.cms?.components || [];
+  const KIND_VI = { core: 'Mã nguồn', plugin: 'Plugin', theme: 'Theme' };
   return (
     <Section no="04" title="Hồ sơ kỹ thuật">
       <div className="two-col">
@@ -257,6 +259,15 @@ function TechnicalProfile({ results }) {
             <tr><th>Giao thức</th><td>{ssl.protocol_version || 'Không xác định'}</td></tr>
             <tr><th>Bộ mã hoá</th><td className="mono">{ssl.cipher_suite || 'Không xác định'}</td></tr>
             <tr><th>Hết hạn</th><td>{ssl.not_after || 'Không xác định'}{ssl.days_remaining ? ` (còn ${ssl.days_remaining} ngày)` : ''}</td></tr>
+            {ssl.protocols && (
+              <tr><th>Phiên bản hỗ trợ</th><td>
+                {Object.entries(ssl.protocols).map(([label, on]) => {
+                  const legacy = label === 'TLS 1.0' || label === 'TLS 1.1';
+                  const cls = on == null ? '' : (on === legacy ? 'no' : 'yes');
+                  return <div key={label} className={cls}>{label}: {on == null ? 'không xác định' : on ? 'bật' : 'tắt'}</div>;
+                })}
+              </td></tr>
+            )}
           </tbody></table>
         </div>
         <div>
@@ -284,6 +295,25 @@ function TechnicalProfile({ results }) {
         {Object.keys(h.headers_present || {}).map((k) => <tr key={k}><td className="mono">{k}</td><td className="yes">Đã cấu hình</td></tr>)}
         {(h.headers_missing || []).map((k) => <tr key={k}><td className="mono">{k}</td><td className="no">Thiếu</td></tr>)}
       </tbody></table>
+      {components.length > 0 && (
+        <>
+          <h3 className="sub">Kiểm kê thành phần WordPress</h3>
+          <table className="mini"><thead><tr><th style={{ width: '14%' }}>Loại</th><th>Thành phần</th><th style={{ width: '16%' }}>Phiên bản</th><th style={{ width: '34%' }}>Đối chiếu lỗ hổng đã công bố</th></tr></thead><tbody>
+            {components.map((c) => (
+              <tr key={`${c.kind}-${c.slug}`}>
+                <td>{KIND_VI[c.kind] || c.kind}</td>
+                <td>{c.name}</td>
+                <td className="mono">{c.version || 'Không công khai'}</td>
+                <td className={c.vulnerabilities?.length ? 'no' : (c.version ? 'yes' : '')}>
+                  {!c.version ? 'Chưa đối chiếu được (ẩn phiên bản)'
+                    : c.vulnerabilities?.length ? `${c.vulnerabilities.length} lỗ hổng${c.fixed_in ? `, sửa ở bản ${c.fixed_in}` : ''}`
+                    : 'Không có lỗ hổng đã biết'}
+                </td>
+              </tr>
+            ))}
+          </tbody></table>
+        </>
+      )}
       {roadmap.length > 0 && (
         <>
           <h3 className="sub">WordPress: hạng mục cần cải thiện</h3>
@@ -317,7 +347,7 @@ function Scope({ results, meta }) {
         {full && <li>Cấu hình bảo mật WordPress (nếu có)</li>}
       </ul>
       <h3 className="sub">Cách xếp hạng</h3>
-      <p>Mỗi lĩnh vực bắt đầu từ 100 điểm và bị trừ theo mức độ phát hiện: nghiêm trọng 40, cao 20, trung bình 8, thấp 3. Xếp hạng tổng thể không vượt quá D khi còn lỗi nghiêm trọng và không vượt quá C khi còn lỗi cao. Ngưỡng: A từ 90, B từ 80, C từ 65, D từ 50, F dưới 50.</p>
+      <p>Mỗi lĩnh vực bắt đầu từ 100 điểm và bị trừ theo mức độ phát hiện: nghiêm trọng 40, cao 20, trung bình 8, thấp 3. Xếp hạng không vượt quá D khi còn lỗi nghiêm trọng, không vượt quá C khi còn lỗi cao và không đạt A khi còn lỗi trung bình. Ngưỡng: A từ 90, B từ 80, C từ 65, D từ 50, F dưới 50.</p>
       <h3 className="sub">Giới hạn</h3>
       <p className="muted">Đánh giá tự động kết hợp rà soát chuyên gia tại một thời điểm, không thay thế kiểm thử xâm nhập thủ công toàn diện hay đánh giá quy trình nội bộ. Kết quả có thể thay đổi khi website được cập nhật. Các ánh xạ ISO 27001 và SOC 2 (nếu có) chỉ mang tính tham khảo, không phải chứng nhận tuân thủ.</p>
     </Section>

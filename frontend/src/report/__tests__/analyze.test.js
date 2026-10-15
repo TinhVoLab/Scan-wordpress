@@ -16,6 +16,8 @@ describe('gradeOf', () => {
     expect(gradeOf(98, 'critical')).toBe('D');
     expect(gradeOf(98, 'high')).toBe('C');
     expect(gradeOf(30, 'critical')).toBe('F');
+    expect(gradeOf(95, 'medium')).toBe('B');
+    expect(gradeOf(95, 'low')).toBe('A');
   });
 });
 
@@ -27,8 +29,8 @@ describe('enrichFinding', () => {
     expect(e.bucket).toBe(0);
     expect(e.localized).toBe(true);
   });
-  it('recalibrates overstated scanner severities', () => {
-    expect(enrichFinding(f('Missing Cross-Origin-Embedder-Policy (COEP)', 'medium')).severity).toBe('low');
+  it('lets a knowledge rule recalibrate severity, otherwise keeps the scanner rating', () => {
+    expect(enrichFinding(f('Missing Cross-Origin-Embedder-Policy (COEP)', 'info')).severity).toBe('info');
   });
   it('falls back to the scanner text for unknown findings', () => {
     const e = enrichFinding({ title: 'Brand new check', severity: 'medium', category: 'Other', description: 'desc', remediation: 'do x' });
@@ -87,5 +89,31 @@ describe('analyze', () => {
     const a = analyze({ findings: [] }, null);
     expect(a.overallGrade).toBe('A');
     expect(a.capped).toBeNull();
+  });
+});
+
+describe('vulnerable components', () => {
+  const comp = {
+    title: 'Vulnerable WordPress plugin: Contact Form 7 5.3.1',
+    severity: 'critical',
+    category: 'Vulnerable Component',
+    remediation: 'Update Contact Form 7 to version 6.0.6 or later.',
+    evidence: '6 known: CVE-2020-35489',
+  };
+
+  it('names each component and gives the exact upgrade target in Vietnamese', () => {
+    const e = enrichFinding(comp);
+    expect(e.titleVi).toBe('Plugin Contact Form 7 5.3.1 có lỗ hổng đã công bố');
+    expect(e.fix).toContain('Cập nhật Contact Form 7 lên phiên bản 6.0.6 trở lên.');
+  });
+
+  it('keeps different components as separate actions', () => {
+    const other = { ...comp, title: 'Vulnerable WordPress theme: Astra 3.0.0', remediation: 'Update Astra to version 3.1.0 or later.' };
+    expect(analyze({ findings: [comp, other], cms: { components: [{}, {}] } }, null).groups).toHaveLength(2);
+  });
+
+  it('scores the component area only when components were inventoried', () => {
+    expect(analyze({ findings: [] }, null).areas.map((a) => a.id)).not.toContain('components');
+    expect(analyze({ findings: [comp], cms: { components: [{}] } }, null).areas.find((a) => a.id === 'components').grade).toBe('D');
   });
 });
