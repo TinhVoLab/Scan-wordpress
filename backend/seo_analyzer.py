@@ -1,7 +1,13 @@
 import re
 import urllib.parse
-from bs4 import BeautifulSoup
 from typing import Dict, List, Any
+
+try:
+    from bs4 import BeautifulSoup
+    BS4_AVAILABLE = True
+except ImportError:
+    BeautifulSoup = None
+    BS4_AVAILABLE = False
 
 class SEOAnalyzer:
     # Weighted scoring system based on SEO impact
@@ -15,6 +21,27 @@ class SEOAnalyzer:
 
     @staticmethod
     def analyze(url: str, html_content: str, headers: Dict, client=None) -> Dict:
+        if not BS4_AVAILABLE or not BeautifulSoup:
+            return {
+                "score": 0,
+                "total_checks": 1,
+                "passed": 0,
+                "findings": [{
+                    "category": "System",
+                    "title": "BeautifulSoup Missing",
+                    "status": "WARN",
+                    "impact": "High",
+                    "description": "bs4 package is not installed; install beautifulsoup4 to enable HTML SEO analysis.",
+                    "weight": 0
+                }],
+                "metadata": {},
+                "content_analysis": {},
+                "links": {},
+                "social": {},
+                "technical": {},
+                "wordpress_specific": {},
+                "version": "SEO Pro v2.1"
+            }
         soup = BeautifulSoup(html_content, 'html.parser')
         parsed_url = urllib.parse.urlparse(url)
         base_domain = parsed_url.netloc

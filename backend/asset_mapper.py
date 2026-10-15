@@ -3,8 +3,14 @@ import queue
 import time
 from typing import Set, Dict, List
 from urllib.parse import urljoin, urlparse
-from bs4 import BeautifulSoup
 import re
+
+try:
+    from bs4 import BeautifulSoup
+    BS4_AVAILABLE = True
+except ImportError:
+    BeautifulSoup = None
+    BS4_AVAILABLE = False
 
 class AssetMapper:
     """

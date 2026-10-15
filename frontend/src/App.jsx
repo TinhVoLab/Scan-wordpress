@@ -10,7 +10,6 @@ function App() {
     { type: 'INFO', message: 'Ready for Authorized Security & SEO Audit.' }
   ]);
   const [input, setInput] = useState('');
-  const [token, setToken] = useState('tinhvo_premium_2026'); // Default for dev, will be Firebase Token later
   const [isScanning, setIsScanning] = useState(false);
   const [scanProgress, setScanProgress] = useState(0);
   const [results, setResults] = useState(null);
@@ -29,53 +28,138 @@ function App() {
     setLogs(prev => [...prev, { type: level, message }]);
   };
 
-  const startScan = (url) => {
+  const connectWS = (url, config, retries = 3) => {
+    return new Promise((resolve, reject) => {
+      const attempt = (n) => {
+        const sock = new WebSocket(config.wsUrl);
+        const timeout = setTimeout(() => {
+          sock.close();
+          if (n > 0) {
+            addLog('WARN', `Connecting to backend... (${retries - n + 1}/${retries})`);
+            setTimeout(() => attempt(n - 1), 1000);
+          } else {
+            addLog('CRIT', 'WebSocket connection failed. Ensure backend is running.');
+            reject(new Error('Connection failed'));
+          }
+        }, 4000);
+        sock.onopen = () => {
+          clearTimeout(timeout);
+          sock.send(JSON.stringify({ url, token: config.token }));
+          resolve(sock);
+        };
+        sock.onerror = () => {
+          clearTimeout(timeout);
+          sock.close();
+          if (n > 0) {
+            setTimeout(() => attempt(n - 1), 1000);
+          } else {
+            addLog('CRIT', 'WebSocket connection failed. Ensure backend is running.');
+            reject(new Error('Connection failed'));
+          }
+        };
+      };
+      attempt(retries);
+    });
+  };
+
+  // Web access key is entered by the user (`/key <value>`) and kept only for this tab session.
+  // Never hardcode it: anything in the bundle is public.
+  const KEY_STORAGE = 'xdscan_access_key';
+  const getStoredKey = () => {
+    try { return sessionStorage.getItem(KEY_STORAGE) || ''; } catch { return ''; }
+  };
+  const storeKey = (value) => {
+    try { sessionStorage.setItem(KEY_STORAGE, value); } catch { /* storage unavailable */ }
+  };
+
+  const getConfig = async () => {
+    // 1. Electron Desktop Environment (random per-launch token from main process)
+    if (window.backend) {
+      return window.backend.getConfig();
+    }
+
+    const key = getStoredKey();
+    const host = window.location.host;
+
+    // 2. Local Vite Development (localhost / 127.0.0.1)
+    if (host.includes('localhost') || host.includes('127.0.0.1')) {
+      return { wsUrl: 'ws://127.0.0.1:8000/ws/scan', token: key };
+    }
+
+    // 3. Cloud Production (Direct to Cloud Run URL or fallback to host)
+    const envBackend = import.meta.env.VITE_BACKEND_URL || window.BACKEND_URL;
+    if (envBackend) {
+      const cleanUrl = envBackend.replace(/^http/, 'ws').replace(/\/+$/, '');
+      const wsUrl = cleanUrl.endsWith('/ws/scan') ? cleanUrl : `${cleanUrl}/ws/scan`;
+      return { wsUrl, token: key };
+    }
+
+    const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return { wsUrl: `${wsProto}//${host}/ws/scan`, token: key };
+  };
+
+  const startScan = async (url) => {
     if (!url) return;
     
+    const config = await getConfig();
+    if (!config.token) {
+      addLog('WARN', 'Access key required. Type: /key <your-access-key>');
+      return;
+    }
     setIsScanning(true);
     setScanProgress(0);
     setResults(null);
     setView('terminal');
     addLog('SCAN', `Initiating Secure Scan for: ${url}...`);
 
-    // Hardcode 127.0.0.1 for local engine connection (Essential for packaged macOS apps)
-    ws.current = new WebSocket(`ws://127.0.0.1:8000/ws/scan`);
+    try {
+      ws.current = await connectWS(url, config);
 
-    ws.current.onopen = () => {
-      ws.current.send(JSON.stringify({ url, token }));
-    };
-
-    ws.current.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-      
-      if (data.type === 'log') {
-        addLog(data.level, data.message);
-        const match = data.message.match(/Phase (\d+)\/12/);
-        if (match) {
-          setScanProgress((parseInt(match[1]) / 12) * 100);
+      ws.current.onmessage = (event) => {
+        const data = JSON.parse(event.data);
+        
+        if (data.type === 'log') {
+          addLog(data.level, data.message);
+          const match = data.message.match(/Phase (\d+)\/12/);
+          if (match) {
+            setScanProgress((parseInt(match[1]) / 12) * 100);
+          }
+        } else if (data.type === 'done') {
+          addLog('PASS', 'Full Security & SEO Audit Completed.');
+          setScanProgress(100);
+          setResults(data.results);
+          setIsScanning(false);
+          ws.current.close();
+        } else if (data.type === 'error') {
+          addLog('CRIT', `Error: ${data.message}`);
+          setIsScanning(false);
+          ws.current.close();
         }
-      } else if (data.type === 'done') {
-        addLog('PASS', 'Full Security & SEO Audit Completed.');
-        setScanProgress(100);
-        setResults(data.results);
-        setIsScanning(false);
-        ws.current.close();
-      } else if (data.type === 'error') {
-        addLog('CRIT', `Error: ${data.message}`);
-        setIsScanning(false);
-        ws.current.close();
-      }
-    };
+      };
 
-    ws.current.onerror = () => {
-      addLog('CRIT', 'WebSocket connection failed. Ensure backend is running.');
+      ws.current.onerror = () => {
+        addLog('CRIT', 'WebSocket connection lost during scan.');
+        setIsScanning(false);
+      };
+    } catch {
       setIsScanning(false);
-    };
+    }
   };
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !isScanning) {
       const url = input.trim();
+      if (url.startsWith('/key')) {
+        const key = url.slice(4).trim();
+        if (key) {
+          storeKey(key);
+          addLog('PASS', 'Access key saved for this session.');
+        } else {
+          addLog('WARN', 'Usage: /key <your-access-key>');
+        }
+        setInput('');
+        return;
+      }
       if (url) {
         startScan(url);
         setInput('');

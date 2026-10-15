@@ -171,9 +171,16 @@ COMPLIANCE_MAP = {
     },
     "ISO_A8_8": {
         "id": "A.8.8", "std": "ISO 27001", "name": "Technical Vulnerabilities",
-        "desc": "Detects outdated software versions (WordPress/Plugins).",
-        "check": lambda d: not d.get('cms', {}).get('vulnerabilities_found'),
-        "evidence": lambda d: f"Detected {len(d.get('cms', {}).get('vulnerabilities_found', []))} CMS vulnerabilities." if d.get('cms', {}).get('vulnerabilities_found') else "No outdated CMS versions found."
+        "desc": "Detects outdated or misconfigured CMS (WordPress) software.",
+        "check": lambda d: not (d.get('cms', {}).get('detected') and any(
+            r['priority'] in ('CRITICAL', 'HIGH') and r['status'] == 'FAIL'
+            for r in d.get('cms', {}).get('improvement_roadmap', [])
+        )),
+        "evidence": lambda d: (
+            f"{sum(1 for r in d.get('cms', {}).get('improvement_roadmap', []) if r['priority'] in ('CRITICAL', 'HIGH') and r['status'] == 'FAIL')} critical/high CMS issues."
+            if any(r['priority'] in ('CRITICAL', 'HIGH') and r['status'] == 'FAIL' for r in d.get('cms', {}).get('improvement_roadmap', []))
+            else "No critical CMS configuration issues detected."
+        )
     },
     "ISO_A8_10": {
         "id": "A.8.10", "std": "ISO 27001", "name": "Information Deletion",
@@ -264,19 +271,27 @@ class Colors:
     BOLD = '\033[1m'
     UNDERLINE = '\033[4m'
 
+import contextvars
+_current_logger_callback = contextvars.ContextVar('current_logger_callback', default=None)
+
 class Logger:
-    _callback = None
+    _global_callback = None
 
     @staticmethod
     def set_callback(func):
-        Logger._callback = func
+        _current_logger_callback.set(func)
+        Logger._global_callback = func
 
     @staticmethod
     def _log(level, msg):
         formatted = f"[{level}] {msg}"
         print(formatted) # Keep printing to terminal
-        if Logger._callback:
-            Logger._callback(level, msg)
+        cb = _current_logger_callback.get() or Logger._global_callback
+        if cb:
+            try:
+                cb(level, msg)
+            except Exception:
+                pass
 
     @staticmethod
     def info(msg: str) -> None:
@@ -354,10 +369,11 @@ class HTTPClient:
                 "User-Agent": "TinhVoDigital/2.0 Security Scanner (Authorized Testing Only)"
             })
 
-    def get(self, url: str, allow_redirects: bool = True, verify: bool = True) -> Tuple[int, Dict, str]:
+    def get(self, url: str, allow_redirects: bool = True, verify: bool = True, timeout: Optional[int] = None) -> Tuple[int, Dict, str]:
+        req_timeout = timeout if timeout is not None else self.timeout
         if self.session:
             try:
-                resp = self.session.get(url, timeout=self.timeout, 
+                resp = self.session.get(url, timeout=req_timeout, 
                                        allow_redirects=allow_redirects, 
                                        verify=verify)
                 return resp.status_code, dict(resp.headers), resp.text
@@ -383,14 +399,14 @@ class HTTPClient:
                     ctx.check_hostname = False
                     ctx.verify_mode = ssl.CERT_NONE
 
-                with urllib.request.urlopen(req, timeout=self.timeout, context=ctx) as response:
+                with urllib.request.urlopen(req, timeout=req_timeout, context=ctx) as response:
                     body = response.read().decode('utf-8', errors='replace')
                     headers = dict(response.headers)
                     return response.status, headers, body
             except HTTPError as e:
                 return e.code, dict(e.headers), ""
             except URLError as e:
-                if isinstance(e.reason, timeout):
+                if isinstance(e.reason, (socket.timeout, TimeoutError)):
                     return -3, {}, "Request Timeout"
                 return -1, {}, f"URL Error: {str(e.reason)}"
             except Exception as e:
@@ -543,13 +559,16 @@ class SSLScanner:
                             except Exception:
                                 pass
 
-                        if "CN=" + domain in str(subject) and "CN=" + domain in str(issuer):
+                        subject_cns = [v for rdn in subject for k, v in rdn if k == 'commonName']
+                        issuer_cns = [v for rdn in issuer for k, v in rdn if k == 'commonName']
+                        is_self_signed = (bool(subject) and subject == issuer) or (bool(subject_cns) and subject_cns == issuer_cns)
+                        if is_self_signed:
                             findings.append(SecurityFinding(
                                 category="Transport Layer Security",
                                 severity="high",
                                 title="Self-Signed Certificate Detected",
                                 description="The certificate appears to be self-signed.",
-                                evidence=f"Subject: {subject}, Issuer: {issuer}",
+                                evidence=f"Subject: {subject_cns or subject}, Issuer: {issuer_cns or issuer}",
                                 remediation="Use a certificate from a trusted CA (Let's Encrypt, DigiCert, etc.)",
                                 cwe_id="CWE-295",
                                 cvss_score=7.5
@@ -557,16 +576,30 @@ class SSLScanner:
                             Logger.error("Self-signed certificate detected")
 
         except ssl.SSLError as e:
-            findings.append(SecurityFinding(
-                category="Transport Layer Security",
-                severity="high",
-                title="SSL/TLS Connection Error",
-                description="Failed to establish secure connection.",
-                evidence=str(e),
-                remediation="Check SSL configuration and certificate validity.",
-                cwe_id="CWE-319"
-            ))
-            Logger.error(f"SSL Error: {e}")
+            err_msg = str(e)
+            if "self-signed" in err_msg.lower() or "self signed" in err_msg.lower():
+                findings.append(SecurityFinding(
+                    category="Transport Layer Security",
+                    severity="high",
+                    title="Self-Signed Certificate Detected",
+                    description="The server certificate is self-signed and untrusted by system trust stores.",
+                    evidence=err_msg,
+                    remediation="Install a certificate issued by a trusted CA (e.g., Let's Encrypt, DigiCert).",
+                    cwe_id="CWE-295",
+                    cvss_score=7.5
+                ))
+                Logger.error(f"Self-signed certificate detected: {err_msg}")
+            else:
+                findings.append(SecurityFinding(
+                    category="Transport Layer Security",
+                    severity="high",
+                    title="SSL/TLS Connection Error",
+                    description="Failed to establish secure connection.",
+                    evidence=err_msg,
+                    remediation="Check SSL configuration and certificate validity.",
+                    cwe_id="CWE-319"
+                ))
+                Logger.error(f"SSL Error: {e}")
         except socket.timeout:
             findings.append(SecurityFinding(
                 category="Transport Layer Security",
@@ -937,89 +970,639 @@ class SQLIScanner:
             
         return result
 
-class CMSScanner:
-    # A list of common vulnerable WP plugins/themes for demonstration
-    VULNERABLE_PLUGINS = {
-        "contact-form-7": "Multiple vulnerabilities in older versions (< 5.3.2)",
-        "wp-file-manager": "Critical RCE vulnerability (6.0 - 6.8)",
-        "elementor": "Stored XSS vulnerabilities in multiple versions",
-        "woocommerce": "Potential SQL injection and privilege escalation",
-        "wp-rocket": "Information disclosure vulnerabilities",
-        "revslider": "Well-known RCE and File Inclusion issues",
-        "all-in-one-seo-pack": "Potential XSS and privilege escalation"
-    }
+class WordPressQualityAnalyzer:
+    WP_BASE_PATHS = ["/wp-content/", "/wp-includes/", "/wp-admin/", "/xmlrpc.php"]
+    SENSITIVE_WP_PATHS = [
+        "/wp-config.php", "/wp-config.php.bak", "/wp-config.php~",
+        "/wp-config.bak", "/wp-config.old", "/wp-config.txt",
+        "/wp-config.save", "/wp-config.php.swp", "/wp-config.php.sav",
+    ]
+    BACKUP_FILES = [
+        "/wp-config.php.bak", "/wp-config.php~", "/wp-config.bak",
+        "/wp-config.old", "/wp-config.txt", "/wp-config.save",
+        "/wp-config.php.swp", "/wp-config.php.sav",
+    ]
+    PHP_INFO_PATHS = ["/phpinfo.php", "/info.php", "/php_info.php", "/test.php"]
+
+    @staticmethod
+    def _extract_wp_version(body: str) -> tuple:
+        # Check generator meta tag
+        m = re.search(r'<meta\s+name=[\'"]generator[\'"]\s+content=[\'"]WordPress\s+([\d.]+)[\'"]', body, re.I)
+        if m:
+            return m.group(1), "generator meta tag"
+        # Check style/script query strings
+        m = re.search(r'/wp-includes/[^"\']+\?ver=([\d.]+)', body)
+        if m:
+            return m.group(1), "asset version query string"
+        m = re.search(r'/wp-content/themes/[^"\']+\?ver=([\d.]+)', body)
+        if m:
+            return m.group(1), "theme asset version string"
+        return None, None
+
+    @staticmethod
+    def _extract_theme(body: str) -> tuple:
+        m = re.search(r'/wp-content/themes/([^/"\']+)/', body)
+        if m:
+            name = m.group(1)
+            ver_m = re.search(r'/wp-content/themes/' + re.escape(name) + r'/[^"\']+\?ver=([\d.]+)', body)
+            version = ver_m.group(1) if ver_m else None
+            return name, version
+        return None, None
 
     @staticmethod
     def scan(url: str, client: HTTPClient, body: str, findings: List[SecurityFinding]) -> Dict:
-        Logger.scan("Analyzing WordPress specific security risks...")
+        Logger.scan("Analyzing WordPress backend quality...")
+        parsed = urllib.parse.urlparse(url)
+        base_url = f"{parsed.scheme}://{parsed.netloc}"
+
         result = {
+            "detected": False,
+            "version": None,
+            "version_source": None,
+            "theme": None,
+            "theme_version": None,
+            "environment": {},
+            "config": {},
+            "security": {},
+            "performance": {},
             "plugins_detected": [],
-            "vulnerabilities_found": []
+            "improvement_roadmap": [],
         }
 
-        # Detect plugins from /wp-content/plugins/path
-        plugin_matches = re.findall(r'wp-content/plugins/([^/\s\'">]+)', body)
-        detected_plugins = list(set(plugin_matches))
-        
-        for plugin in detected_plugins:
-            result["plugins_detected"].append(plugin)
-            if plugin in CMSScanner.VULNERABLE_PLUGINS:
-                issue = CMSScanner.VULNERABLE_PLUGINS[plugin]
-                result["vulnerabilities_found"].append({"plugin": plugin, "issue": issue})
-                
-                findings.append(SecurityFinding(
-                    category="CMS Security",
-                    severity="high",
-                    title=f"Potentially Vulnerable Plugin: {plugin}",
-                    description=f"Detected a plugin with known historical vulnerabilities: {plugin}.",
-                    evidence=f"Plugin path found: /wp-content/plugins/{plugin}",
-                    remediation=f"Ensure {plugin} is updated to the latest version or replaced with a secure alternative. Details: {issue}",
-                    cwe_id="CWE-1104",
-                    cvss_score=8.1
-                ))
-                Logger.warning(f"VULNERABLE PLUGIN DETECTED: {plugin}")
+        # --- Detect WordPress ---
+        if not re.search(r'/wp-content/|wp-includes|generator.*WordPress', body, re.I):
+            Logger.info("Target does not appear to be WordPress.")
+            return result
 
-        if detected_plugins:
-            Logger.info(f"Detected {len(detected_plugins)} WordPress plugins.")
-            
-        # New: WP User Enum and XML-RPC checks
-        parsed_target = urllib.parse.urlparse(url)
-        base_url = f"{parsed_target.scheme}://{parsed_target.netloc}"
-        
-        Logger.scan("Executing advanced WordPress API & Brute-force checks...")
+        result["detected"] = True
+        Logger.success("WordPress detected.")
+
+        # --- Core version ---
+        version, source = WordPressQualityAnalyzer._extract_wp_version(body)
+        result["version"] = version
+        result["version_source"] = source
+        if version:
+            Logger.info(f"WordPress version {version} detected via {source}.")
+
+        # --- Theme ---
+        theme_name, theme_ver = WordPressQualityAnalyzer._extract_theme(body)
+        result["theme"] = theme_name
+        result["theme_version"] = theme_ver
+        if theme_name:
+            Logger.info(f"Theme: {theme_name} v{theme_ver or 'unknown'}")
+
+        # --- Plugins (keep backward compat) ---
+        plugin_matches = re.findall(r'wp-content/plugins/([^/\s\'">]+)', body)
+        result["plugins_detected"] = list(set(plugin_matches))
+        if result["plugins_detected"]:
+            Logger.info(f"Detected {len(result['plugins_detected'])} plugins in use.")
+
+        # === ENVIRONMENT FINGERPRINTING ===
+        env_info = {}
+        server_h = None
+        php_h = None
+
+        # Web server from headers we already have in this scan — but we re-request env endpoints
         try:
-            status, _, _ = client.get(base_url + "/?author=1", allow_redirects=False)
-            if status in [301, 302]:
-                Logger.warning("WORDPRESS USER ENUMERATION VULNERABILITY DETECTED (/?author=1)")
-                result["vulnerabilities_found"].append({"plugin": "Core", "issue": "User Enumeration via ?author=1"})
-                findings.append(SecurityFinding(
-                    category="Information Disclosure", severity="medium",
-                    title="WordPress User Enumeration", description="Admin username exposed via author query.",
-                    evidence="/?author=1 redirects to username", remediation="Block ?author= scans in WAF/functions.php.", cwe_id="CWE-200"
-                ))
-            
-            status, _, test_body = client.get(base_url + "/wp-json/wp/v2/users")
-            if status == 200 and '"slug":' in test_body and '"name":' in test_body:
-                Logger.warning("WORDPRESS REST API USER LEAK DETECTED (/wp-json/wp/v2/users)")
-                result["vulnerabilities_found"].append({"plugin": "Core API", "issue": "User Enum via REST API"})
-                findings.append(SecurityFinding(
-                    category="Information Disclosure", severity="high",
-                    title="WordPress REST API User Leak", description="WP REST API exposes user data.",
-                    evidence="HTTP 200 on /wp-json/wp/v2/users", remediation="Disable users endpoint for unauthenticated users.", cwe_id="CWE-200", cvss_score=5.3
-                ))
-                
-            status, _, test_body = client.post(base_url + "/xmlrpc.php", data="")
-            if status == 200 and "XML-RPC server accepts POST" in test_body:
-                 Logger.warning("XML-RPC INTERFACE ENABLED (BRUTE-FORCE RISK)")
-                 result["vulnerabilities_found"].append({"plugin": "Core", "issue": "XML-RPC enabled"})
-                 findings.append(SecurityFinding(
-                    category="Authentication Bypass / DoS", severity="high",
-                    title="XML-RPC Interface Enabled", description="XML-RPC allows brute-force and DDoS.",
-                    evidence="XML-RPC server accepts POST requests", remediation="Disable XML-RPC if not actively used.", cwe_id="CWE-307", cvss_score=7.5
-                ))
+            status, headers, _ = client.get(base_url + "/")
+            server_h = headers.get("Server")
+            php_h = headers.get("X-Powered-By")
         except Exception:
             pass
-            
+
+        # Also try a non-existent path to trigger server error header
+        try:
+            _, err_headers, err_body = client.get(base_url + "/xdscan-nx-test-404")
+            if not server_h:
+                server_h = err_headers.get("Server")
+            if not php_h:
+                php_h = err_headers.get("X-Powered-By")
+            # Try to extract PHP version from error page
+            php_in_err = re.search(r'PHP\s+([\d.]+)', err_body, re.I)
+            if php_in_err and not php_h:
+                php_h = f"PHP {php_in_err.group(1)}"
+        except Exception:
+            pass
+
+        env_info["web_server"] = server_h
+        env_info["php_version"] = php_h
+        result["environment"] = env_info
+
+        if server_h:
+            Logger.info(f"Web server: {server_h}")
+        if php_h:
+            Logger.info(f"PHP: {php_h}")
+
+        # === CONFIGURATION CHECKS ===
+        config_results = {}
+
+        # wp-config.php exposure
+        wp_config_exposed = False
+        try:
+            c_status, _, c_body = client.get(base_url + "/wp-config.php")
+            # Must verify that PHP source code or DB configuration is actually leaked
+            # (normal PHP execution returns 200 with an empty body)
+            if c_status == 200 and any(k in c_body for k in ['DB_NAME', 'DB_PASSWORD', 'AUTH_KEY', 'SECURE_AUTH_KEY', '<?php']):
+                wp_config_exposed = True
+                findings.append(SecurityFinding(
+                    category="Critical Exposure", severity="critical",
+                    title="wp-config.php Exposed",
+                    description="WordPress configuration file is publicly accessible — exposes DB credentials, salts, and keys.",
+                    evidence="HTTP 200 on /wp-config.php with PHP code leakage",
+                    remediation="Block /wp-config.php via .htaccess or nginx config immediately.",
+                    cwe_id="CWE-540", cvss_score=9.5
+                ))
+                Logger.warning("CRITICAL: wp-config.php is publicly accessible!")
+        except Exception:
+            pass
+        config_results["wp_config_exposed"] = wp_config_exposed
+
+        # Backup config files
+        backup_found = []
+        for bp in WordPressQualityAnalyzer.BACKUP_FILES:
+            try:
+                bs, _, b_body = client.get(base_url + bp)
+                if bs == 200 and len(b_body.strip()) > 0 and any(k in b_body for k in ['DB_NAME', 'DB_PASSWORD', 'AUTH_KEY', 'define(', '<?php']):
+                    backup_found.append(bp)
+                    findings.append(SecurityFinding(
+                        category="Sensitive Data Exposure", severity="high",
+                        title=f"Backup config file exposed: {bp}",
+                        description="Backup of wp-config.php is publicly accessible.",
+                        evidence=f"HTTP 200 on {bp}",
+                        remediation="Remove backup files from web root. Store backups outside public_html.",
+                        cwe_id="CWE-540", cvss_score=7.5
+                    ))
+            except Exception:
+                pass
+        config_results["backup_files"] = backup_found
+        if backup_found:
+            Logger.warning(f"Backup config files exposed: {', '.join(backup_found)}")
+
+        # WP_DEBUG detection: request a non-existent admin page and check for PHP errors
+        debug_enabled = None
+        try:
+            _, _, debug_body = client.get(base_url + "/wp-admin/xdscan-test-nx")
+            debug_signals = [
+                r"Fatal error", r"Warning:", r"Notice:", r"Parse error",
+                r"WP_DEBUG", r"wp-content/debug.log", r"PHP Fatal error",
+            ]
+            for sig in debug_signals:
+                if re.search(sig, debug_body, re.I):
+                    debug_enabled = True
+                    findings.append(SecurityFinding(
+                        category="Configuration", severity="high",
+                        title="WP_DEBUG Enabled in Production",
+                        description="WordPress debug mode is active — exposes file paths, DB queries, and PHP errors to visitors.",
+                        evidence=f"Error message on admin page: '{sig}'",
+                        remediation="Set WP_DEBUG and WP_DEBUG_DISPLAY to false in wp-config.php.",
+                        cwe_id="CWE-200", cvss_score=6.5
+                    ))
+                    Logger.warning("WP_DEBUG is enabled — sensitive info leak!")
+                    break
+            if debug_enabled is None:
+                debug_enabled = False
+        except Exception:
+            pass
+        config_results["debug_enabled"] = debug_enabled
+
+        # DISALLOW_FILE_EDIT check
+        file_editor_disabled = None
+        try:
+            fe_status, _, fe_body = client.get(base_url + "/wp-admin/theme-editor.php")
+            if fe_status == 200 and "theme-editor" in fe_body.lower() and "wp-admin" in fe_body.lower():
+                file_editor_disabled = False
+                findings.append(SecurityFinding(
+                    category="Configuration", severity="medium",
+                    title="File Editor Enabled in Admin",
+                    description="Theme/plugin file editor is enabled — if admin access is compromised, attacker can inject code.",
+                    evidence="/wp-admin/theme-editor.php returns 200",
+                    remediation="Add define('DISALLOW_FILE_EDIT', true); to wp-config.php.",
+                    cwe_id="CWE-284", cvss_score=5.5
+                ))
+                Logger.warning("File editor is enabled in WordPress admin.")
+            elif fe_status in [301, 302, 403]:
+                file_editor_disabled = True
+        except Exception:
+            pass
+        config_results["file_editor_disabled"] = file_editor_disabled
+
+        # Default table prefix probe
+        default_prefix = None
+        try:
+            _, _, sqli_body = client.get(base_url + "/?p=1'")
+            if "table 'wp_" in sqli_body or "Table 'wp_" in sqli_body:
+                default_prefix = True
+                table_name = re.search(r"Table '([^']+wp_[^']+)'", sqli_body)
+                evidence = table_name.group(1) if table_name else "wp_ prefix"
+                findings.append(SecurityFinding(
+                    category="Configuration", severity="medium",
+                    title="Default WordPress Table Prefix (wp_)",
+                    description="Database table prefix is the default wp_ — makes SQL injection and mass attacks easier.",
+                    evidence=f"Table name leaked: {evidence}",
+                    remediation="Change wp_ prefix to a custom value in wp-config.php.",
+                    cwe_id="CWE-284", cvss_score=4.5
+                ))
+                Logger.warning(f"Default table prefix detected: {evidence}")
+            else:
+                default_prefix = False
+        except Exception:
+            pass
+        config_results["default_prefix"] = default_prefix
+
+        # Auto-update check
+        auto_updates = None
+        try:
+            _, _, auto_body = client.get(base_url + "/wp-content/plugins/")
+            if auto_body and "update" in auto_body.lower() and "core" in auto_body.lower():
+                auto_updates = True
+            elif auto_body:
+                auto_updates = False
+        except Exception:
+            pass
+        # Also check header
+        try:
+            if auto_updates is None:
+                _, au_headers, _ = client.get(base_url + "/wp-admin/update-core.php")
+                if au_headers.get("X-Redirect-By") or "location" in str(au_headers).lower():
+                    auto_updates = False
+        except Exception:
+            pass
+        config_results["auto_updates"] = auto_updates
+
+        result["config"] = config_results
+
+        # === SECURITY CHECKS ===
+        sec_results = {}
+
+        # XML-RPC (keep existing)
+        xmlrpc_enabled = False
+        try:
+            x_status, _, x_body = client.post(base_url + "/xmlrpc.php", data="")
+            if x_status == 200 and "XML-RPC server accepts POST" in x_body:
+                xmlrpc_enabled = True
+                findings.append(SecurityFinding(
+                    category="Authentication Bypass / DoS", severity="high",
+                    title="XML-RPC Interface Enabled",
+                    description="XML-RPC allows brute-force attacks and DDoS amplification.",
+                    evidence="XML-RPC server accepts POST requests",
+                    remediation="Disable XML-RPC if not actively used. Add to .htaccess or use a plugin.",
+                    cwe_id="CWE-307", cvss_score=7.5
+                ))
+                Logger.warning("XML-RPC is enabled.")
+        except Exception:
+            pass
+        sec_results["xmlrpc_enabled"] = xmlrpc_enabled
+
+        # User enumeration via ?author=1 (keep existing)
+        user_enum_author = False
+        try:
+            a_status, _, _ = client.get(base_url + "/?author=1", allow_redirects=False)
+            if a_status in [301, 302]:
+                user_enum_author = True
+                findings.append(SecurityFinding(
+                    category="Information Disclosure", severity="medium",
+                    title="WordPress User Enumeration",
+                    description="Admin usernames exposed via ?author=1 redirect.",
+                    evidence="/?author=1 redirects to username-based URL",
+                    remediation="Block ?author= scans in WAF or functions.php.",
+                    cwe_id="CWE-200", cvss_score=4.5
+                ))
+                Logger.warning("User enumeration via ?author=1 works.")
+        except Exception:
+            pass
+        sec_results["user_enum_author"] = user_enum_author
+
+        # User enumeration via REST API (keep existing)
+        user_enum_rest = False
+        try:
+            r_status, _, r_body = client.get(base_url + "/wp-json/wp/v2/users")
+            if r_status == 200 and '"slug":' in r_body and '"name":' in r_body:
+                user_enum_rest = True
+                findings.append(SecurityFinding(
+                    category="Information Disclosure", severity="high",
+                    title="WordPress REST API User Leak",
+                    description="WP REST API exposes user data to unauthenticated requests.",
+                    evidence="HTTP 200 on /wp-json/wp/v2/users",
+                    remediation="Disable users endpoint for unauthenticated users.",
+                    cwe_id="CWE-200", cvss_score=5.3
+                ))
+                Logger.warning("REST API user enumeration works.")
+        except Exception:
+            pass
+        sec_results["user_enum_rest"] = user_enum_rest
+
+        # Login protection
+        login_protected = None
+        try:
+            l_status, l_headers, l_body = client.get(base_url + "/wp-login.php")
+            if l_status == 200:
+                # Check for rate-limit or captcha evidence
+                if "captcha" in l_body.lower() or "recaptcha" in l_body.lower() or "limit_login" in l_body.lower():
+                    login_protected = True
+                elif "invalid_username" in l_body or "incorrect_password" in l_body:
+                    login_protected = False
+                else:
+                    # Check if there's any lockout evidence
+                    if "too many" in l_body.lower() or "locked" in l_body.lower():
+                        login_protected = True
+                    else:
+                        login_protected = False
+        except Exception:
+            pass
+        if login_protected is False:
+            findings.append(SecurityFinding(
+                category="Authentication", severity="medium",
+                title="Login Page Lacks Brute-Force Protection",
+                description="No rate-limiting, captcha, or lockout detected on wp-login.php.",
+                evidence="/wp-login.php returns 200 with login form",
+                remediation="Install a login security plugin (Limit Login Attempts, WPS Hide Login, reCAPTCHA).",
+                cwe_id="CWE-307", cvss_score=5.5
+            ))
+            Logger.warning("Login page lacks brute-force protection.")
+        elif login_protected:
+            Logger.success("Login page has brute-force protection.")
+        sec_results["login_protected"] = login_protected
+
+        # Application Passwords probe
+        app_passwords = None
+        try:
+            ap_status, _, ap_body = client.get(base_url + "/wp-json/wp/v2/users/me/application-passwords")
+            if ap_status == 200:
+                app_passwords = True
+            elif ap_status in [401, 403]:
+                app_passwords = False
+            else:
+                app_passwords = None
+        except Exception:
+            pass
+        sec_results["application_passwords"] = app_passwords
+
+        # Two-factor detection
+        two_factor = None
+        try:
+            if "two-factor" in body.lower() or "2fa" in body.lower():
+                two_factor = True
+            else:
+                # Check common 2FA plugin paths
+                for plugin_path in ["/wp-content/plugins/two-factor/", "/wp-content/plugins/wp-2fa/",
+                                     "/wp-content/plugins/miniorange-2fa/", "/wp-content/plugins/google-authenticator/"]:
+                    tf_status, _, _ = client.get(base_url + plugin_path)
+                    if tf_status == 200 or tf_status == 403:
+                        two_factor = True
+                        break
+                if two_factor is None:
+                    two_factor = False
+        except Exception:
+            pass
+        sec_results["two_factor"] = two_factor
+
+        # Directory listing
+        dir_listing = []
+        for dpath in ["/wp-content/uploads/", "/wp-includes/", "/wp-content/plugins/"]:
+            try:
+                dl_status, _, dl_body = client.get(base_url + dpath)
+                if dl_status == 200 and ("Index of" in dl_body or "Parent Directory" in dl_body):
+                    dir_listing.append(dpath)
+                    findings.append(SecurityFinding(
+                        category="Information Disclosure", severity="medium",
+                        title=f"Directory Listing Enabled: {dpath}",
+                        description=f"Directory listing is enabled — exposes file inventory to attackers.",
+                        evidence=f"HTTP 200 on {dpath} with directory index",
+                        remediation="Disable directory listing in web server config.",
+                        cwe_id="CWE-548", cvss_score=4.0
+                    ))
+            except Exception:
+                pass
+        sec_results["directory_listing"] = dir_listing
+        if dir_listing:
+            Logger.warning(f"Directory listing enabled on: {', '.join(dir_listing)}")
+
+        # PHP info exposure
+        php_info_exposed = []
+        for pp in WordPressQualityAnalyzer.PHP_INFO_PATHS:
+            try:
+                pi_status, _, pi_body = client.get(base_url + pp)
+                if pi_status == 200 and ("PHP Version" in pi_body or "PHP License" in pi_body):
+                    php_info_exposed.append(pp)
+                    findings.append(SecurityFinding(
+                        category="Information Disclosure", severity="high",
+                        title=f"PHP Info Exposed: {pp}",
+                        description="PHP info page reveals server configuration details.",
+                        evidence=f"HTTP 200 on {pp} with PHP configuration",
+                        remediation="Delete {pp} from web root.",
+                        cwe_id="CWE-200", cvss_score=6.0
+                    ))
+            except Exception:
+                pass
+        sec_results["php_info_exposed"] = php_info_exposed
+
+        # Auto-updates from config check
+        sec_results["auto_updates"] = config_results.get("auto_updates")
+
+        result["security"] = sec_results
+
+        # === PERFORMANCE BASELINE ===
+        perf_results = {}
+        try:
+            _, perf_headers, _ = client.get(base_url + "/")
+            # Page cache headers
+            cache_indicators = ["X-Cache", "CF-Cache-Status", "Age", "Cache-Control", "X-Varnish"]
+            cache_found = {k: perf_headers.get(k) for k in cache_indicators if k in perf_headers}
+            perf_results["page_cache"] = bool(cache_found)
+            perf_results["cache_headers"] = cache_found
+            if cache_found:
+                Logger.info(f"Page cache detected: {cache_found}")
+
+            # Object cache — check headers & common patterns
+            obj_cache = None
+            if "X-Cache" in perf_headers:
+                obj_cache = "Redis" if "redis" in str(perf_headers).lower() else "page_cache"
+            if not obj_cache:
+                try:
+                    _, oc_headers, _ = client.get(base_url + "/wp-content/")
+                    if "x-object-cache" in str(oc_headers).lower() or "object-cache" in str(oc_headers).lower():
+                        obj_cache = "Object Cache"
+                except Exception:
+                    pass
+            perf_results["object_cache"] = bool(obj_cache) if obj_cache else None
+
+            # CDN detection
+            cdn = None
+            cf = perf_headers.get("CF-Ray")
+            if cf:
+                cdn = "Cloudflare"
+            else:
+                via = perf_headers.get("Via", "")
+                if "cloudfront" in via.lower():
+                    cdn = "CloudFront"
+                elif "cloudflare" in via.lower():
+                    cdn = "Cloudflare"
+                elif "fastly" in via.lower():
+                    cdn = "Fastly"
+                elif "akamai" in via.lower():
+                    cdn = "Akamai"
+            perf_results["cdn"] = cdn
+            if cdn:
+                Logger.info(f"CDN detected: {cdn}")
+        except Exception:
+            pass
+
+        result["performance"] = perf_results
+
+        # === GENERATE IMPROVEMENT ROADMAP ===
+        roadmap = []
+        def add_roadmap(priority, area, check, status, title, description, remediation, estimation, evidence=""):
+            roadmap.append({
+                "priority": priority, "area": area, "check": check, "status": status,
+                "title": title, "description": description, "remediation": remediation,
+                "estimation": estimation, "evidence": evidence,
+            })
+
+        # CRITICAL checks
+        if wp_config_exposed:
+            add_roadmap("CRITICAL", "Configuration", "wp_config_exposed", "FAIL",
+                "wp-config.php is publicly accessible",
+                "Database credentials, salts, and keys are exposed to the internet.",
+                "Block /wp-config.php via .htaccess (Apache) or location block (nginx).",
+                "5 minutes",
+                "HTTP 200 on /wp-config.php")
+
+        if backup_found:
+            add_roadmap("CRITICAL", "Configuration", "backup_config", "FAIL",
+                "Backup config files exposed",
+                f"Found {len(backup_found)} backup copies of wp-config.php in web root.",
+                "Remove all backup files from public_html. Store backups outside web root.",
+                "10 minutes",
+                f"Files: {', '.join(backup_found)}")
+
+        if debug_enabled:
+            add_roadmap("CRITICAL", "Configuration", "debug_mode", "FAIL",
+                "WP_DEBUG enabled in production",
+                "PHP error reporting is on — exposes file paths, DB errors, and stack traces.",
+                "Set WP_DEBUG and WP_DEBUG_DISPLAY to false in wp-config.php.",
+                "5 minutes",
+                "PHP error messages visible on admin pages")
+
+        # HIGH checks
+        if version:
+            parts = [int(x) for x in version.split(".")[:2]]
+            if len(parts) == 2 and (parts[0] < 6 or (parts[0] == 6 and parts[1] < 4)):
+                add_roadmap("HIGH", "Core Updates", "wp_version", "FAIL",
+                    f"WordPress {version} is outdated",
+                    f"Version {version} may have unpatched security vulnerabilities.",
+                    "Update WordPress core to the latest version via Dashboard → Updates.",
+                    "15 minutes",
+                    f"Detected version: {version} via {source}")
+
+        if not user_enum_rest:
+            add_roadmap("HIGH", "Security Hardening", "rest_api_user_enum", "PASS",
+                "REST API user enumeration blocked",
+                "Unauthenticated users endpoint is properly restricted.",
+                "No action needed — keep current configuration.",
+                "N/A")
+
+        if xmlrpc_enabled:
+            add_roadmap("HIGH", "Security Hardening", "xmlrpc", "FAIL",
+                "XML-RPC enabled",
+                "XML-RPC allows brute-force attacks and DDoS amplification.",
+                "Disable XML-RPC or restrict to specific IPs via .htaccess/nginx.",
+                "10 minutes",
+                "XML-RPC server accepts POST requests")
+
+        if php_info_exposed:
+            add_roadmap("HIGH", "Configuration", "php_info", "FAIL",
+                f"PHP info page exposed: {', '.join(php_info_exposed)}",
+                "Server configuration details are publicly visible.",
+                "Delete phpinfo files from web root immediately.",
+                "2 minutes",
+                f"HTTP 200 on {', '.join(php_info_exposed)}")
+
+        # MEDIUM checks
+        if file_editor_disabled is False:
+            add_roadmap("MEDIUM", "Security Hardening", "file_editor", "FAIL",
+                "File editor enabled in admin",
+                "Attackers with admin access can modify theme/plugin files.",
+                "Add define('DISALLOW_FILE_EDIT', true); to wp-config.php.",
+                "5 minutes",
+                "/wp-admin/theme-editor.php accessible")
+
+        if default_prefix:
+            add_roadmap("MEDIUM", "Configuration", "wp_prefix", "FAIL",
+                "Default table prefix (wp_)",
+                "SQL injection impact is amplified with default prefix.",
+                "Change $table_prefix in wp-config.php to a random value.",
+                "30 minutes (requires DB update)",
+                "wp_ prefix leaked in error message")
+
+        if user_enum_author:
+            add_roadmap("MEDIUM", "Security Hardening", "user_enum_author", "FAIL",
+                "User enumeration via ?author=1",
+                "Usernames can be discovered via redirect pattern.",
+                "Block ?author= parameter or redirect to 404.",
+                "10 minutes",
+                "/?author=1 redirects to username URL")
+
+        if dir_listing:
+            add_roadmap("MEDIUM", "Configuration", "directory_listing", "FAIL",
+                f"Directory listing on {', '.join(dir_listing)}",
+                "File inventory is visible to attackers.",
+                "Disable directory listing in web server config (Options -Indexes).",
+                "5 minutes",
+                f"Index of pages on: {', '.join(dir_listing)}")
+
+        if login_protected is False:
+            add_roadmap("MEDIUM", "Security Hardening", "login_protection", "FAIL",
+                "Login page lacks brute-force protection",
+                "Attackers can attempt unlimited password guesses.",
+                "Install login security plugin (Limit Login Attempts, reCAPTCHA).",
+                "15 minutes",
+                "/wp-login.php without rate-limiting headers")
+
+        if not perf_results.get("page_cache"):
+            add_roadmap("MEDIUM", "Performance", "page_cache", "FAIL",
+                "No page cache detected",
+                "Every request hits PHP/DB — increases TTFB and server load.",
+                "Enable page caching (WP Rocket, W3 Total Cache, or server-level cache).",
+                "30 minutes",
+                "No X-Cache or Age headers in response")
+
+        # LOW checks — take immediate action but lower security impact
+        if auto_updates is False:
+            add_roadmap("LOW", "Configuration", "auto_updates", "WARN",
+                "Automatic updates may not be configured",
+                "Critical security updates may not be applied automatically.",
+                "Enable automatic updates for minor core releases.",
+                "10 minutes")
+
+        if not perf_results.get("object_cache"):
+            add_roadmap("LOW", "Performance", "object_cache", "WARN",
+                "No object cache detected",
+                "Without Redis/Memcached, DB query load is higher.",
+                "Install Redis + Redis Object Cache plugin.",
+                "30 minutes")
+
+        if not perf_results.get("cdn"):
+            add_roadmap("LOW", "Performance", "cdn", "WARN",
+                "No CDN detected",
+                "Global latency may be higher for international visitors.",
+                "Consider Cloudflare (free plan works for most sites).",
+                "15 minutes")
+
+        if two_factor is False:
+            add_roadmap("LOW", "Security Hardening", "two_factor", "WARN",
+                "Two-factor authentication not detected",
+                "Admin accounts lack an additional authentication layer.",
+                "Install a 2FA plugin (WP 2FA, Two-Factor).",
+                "15 minutes")
+
+        result["improvement_roadmap"] = roadmap
+
+        # Summary
+        fail_count = sum(1 for r in roadmap if r["status"] == "FAIL")
+        warn_count = sum(1 for r in roadmap if r["status"] == "WARN")
+        priority_count = sum(1 for r in roadmap if r["priority"] in ("CRITICAL", "HIGH"))
+        Logger.info(f"WP Quality: {fail_count} checks failing, {warn_count} warnings, {priority_count} critical/high priority items.")
+
         return result
 
 class SecretScanner:
@@ -1043,14 +1626,8 @@ class SecretScanner:
         }
 
         # Find JS files
-        js_files = re.findall(r'src\s*=\s*["\']([^"\']+\.js[^"\']*)["\']', body)
-        base_url = "/".join(url.split("/")[:3])
-
         for js_path in list(set(js_files))[:10]: # Scan top 10 JS files to be efficient
-            if not js_path.startswith("http"):
-                js_url = base_url + ("/" if not js_path.startswith("/") else "") + js_path
-            else:
-                js_url = js_path
+            js_url = urllib.parse.urljoin(url, js_path)
 
             try:
                 status, _, js_content = client.get(js_url)
@@ -1503,8 +2080,15 @@ class ReportGenerator:
             checklist.append(("SQL Injection", sqli_ok, "No SQLi found" if sqli_ok else "SQLi detected", "Use parameterized queries/ORMs."))
             
             cms_res = data.get('cms', {})
-            cms_ok = len(cms_res.get('vulnerabilities_found', [])) == 0 if cms_res else True
-            checklist.append(("WordPress Security", cms_ok, "Safe" if cms_ok else f"{len(cms_res.get('vulnerabilities_found', []))} issues found", "Keep core/plugins updated, restrict XML-RPC."))
+            if cms_res.get('detected'):
+                roadmap = cms_res.get('improvement_roadmap', [])
+                fail_count = sum(1 for r in roadmap if r["status"] == "FAIL")
+                cms_ok = fail_count == 0
+                checklist.append(("WordPress Backend Quality", cms_ok,
+                    f"✅ All checks passed" if cms_ok else f"{fail_count} items need action — see report",
+                    "Review improvement roadmap for prioritized fixes."))
+            else:
+                checklist.append(("WordPress Backend Quality", True, "N/A — not a WordPress site", "N/A"))
             
             secret_res = data.get('secrets', {})
             secrets_ok = len(secret_res.get('secrets_found', [])) == 0 if secret_res else True
@@ -1664,14 +2248,96 @@ class ReportGenerator:
     @staticmethod
     def _gen_cms(data):
         cms = data.get('cms', {})
-        if not cms: return []
-        md = ["## CMS (WordPress) Analysis", "", f"**Plugins Detected:** {len(cms.get('plugins_detected', []))}", ""]
-        if cms.get('vulnerabilities_found'):
-            md.append("| Plugin | Issue |")
-            md.append("|--------|-------|")
-            for v in cms['vulnerabilities_found']:
-                md.append(f"| `{v['plugin']}` | {v['issue']} |")
+        if not cms or not cms.get('detected'):
+            if cms and cms.get('plugins_detected'):
+                md = ["## CMS (WordPress) Analysis", "", f"**Plugins Detected:** {len(cms.get('plugins_detected', []))}", ""]
+                md.append("---")
+                return md
+            return []
+
+        md = ["## WordPress Backend Quality Assessment", ""]
+
+        # Environment summary
+        env = cms.get("environment", {})
+        md.append("### 1. Environment Fingerprint")
         md.append("")
+        md.append("| Property | Value |")
+        md.append("|----------|-------|")
+        md.append(f"| **WordPress Version** | {cms.get('version', 'N/A')} ({cms.get('version_source', 'N/A')}) |")
+        md.append(f"| **Theme** | {cms.get('theme', 'N/A')} v{cms.get('theme_version', '?')} |")
+        md.append(f"| **Web Server** | {env.get('web_server', 'N/A')} |")
+        md.append(f"| **PHP** | {env.get('php_version', 'N/A')} |")
+        md.append(f"| **Plugins** | {len(cms.get('plugins_detected', []))} detected |")
+        md.append("")
+
+        # Configuration
+        cfg = cms.get("config", {})
+        md.append("### 2. Configuration Security")
+        md.append("")
+        md.append("| Check | Status |")
+        md.append("|-------|--------|")
+        md.append(f"| wp-config.php Exposed | {'❌ FAIL' if cfg.get('wp_config_exposed') else '✅ PASS'} |")
+        md.append(f"| Backup Config Files | {'❌ FAIL (' + ', '.join(cfg.get('backup_files', [])) + ')' if cfg.get('backup_files') else '✅ PASS'} |")
+        md.append(f"| WP_DEBUG in Production | {'❌ FAIL' if cfg.get('debug_enabled') else '✅ PASS'} |")
+        md.append(f"| File Editor Disabled | {'❌ FAIL' if cfg.get('file_editor_disabled') is False else '✅ PASS'} |")
+        md.append(f"| Default DB Prefix (wp_) | {'❌ FAIL' if cfg.get('default_prefix') else '✅ PASS'} |")
+        md.append("")
+
+        # Security
+        sec = cms.get("security", {})
+        md.append("### 3. Security Hardening")
+        md.append("")
+        md.append("| Check | Status |")
+        md.append("|-------|--------|")
+        md.append(f"| XML-RPC | {'❌ FAIL' if sec.get('xmlrpc_enabled') else '✅ PASS'} |")
+        md.append(f"| User Enum (?author=x) | {'❌ FAIL' if sec.get('user_enum_author') else '✅ PASS'} |")
+        md.append(f"| REST API User Leak | {'❌ FAIL' if sec.get('user_enum_rest') else '✅ PASS'} |")
+        md.append(f"| Login Brute-Force Protection | {'✅ PASS' if sec.get('login_protected') else '❌ FAIL' if sec.get('login_protected') is False else 'ℹ️ N/A'} |")
+        md.append(f"| Two-Factor Auth | {'✅ Detected' if sec.get('two_factor') else '❌ Not detected' if sec.get('two_factor') is False else 'ℹ️ N/A'} |")
+        md.append(f"| Directory Listing | {'❌ FAIL (' + ', '.join(sec.get('directory_listing', [])) + ')' if sec.get('directory_listing') else '✅ PASS'} |")
+        md.append(f"| PHP Info Exposed | {'❌ FAIL (' + ', '.join(sec.get('php_info_exposed', [])) + ')' if sec.get('php_info_exposed') else '✅ PASS'} |")
+        md.append("")
+
+        # Performance
+        perf = cms.get("performance", {})
+        md.append("### 4. Performance Baseline")
+        md.append("")
+        md.append("| Check | Status |")
+        md.append("|-------|--------|")
+        md.append(f"| Page Cache | {'✅ Detected' if perf.get('page_cache') else '❌ Not detected'} |")
+        md.append(f"| Object Cache (Redis/Memcached) | {'✅ Detected' if perf.get('object_cache') else '❌ Not detected'} |")
+        md.append(f"| CDN | {'✅ ' + perf.get('cdn', 'Detected') if perf.get('cdn') else '❌ Not detected'} |")
+        md.append("")
+
+        # Improvement Roadmap
+        roadmap = cms.get("improvement_roadmap", [])
+        if roadmap:
+            md.append("### 5. WordPress Improvement Roadmap")
+            md.append("")
+            md.append("| Priority | Area | Check | Status | Estimation |")
+            md.append("|----------|------|-------|--------|------------|")
+            for item in roadmap:
+                icon = "🔴" if item["priority"] == "CRITICAL" else "🟠" if item["priority"] == "HIGH" else "🟡" if item["priority"] == "MEDIUM" else "🔵"
+                status_icon = "❌" if item["status"] == "FAIL" else "⚠️" if item["status"] == "WARN" else "✅"
+                md.append(f"| {icon} **{item['priority']}** | {item['area']} | {item['title']} | {status_icon} | {item['estimation']} |")
+            md.append("")
+
+            # Detailed breakdown by priority
+            for priority in ["CRITICAL", "HIGH", "MEDIUM", "LOW"]:
+                items = [i for i in roadmap if i["priority"] == priority]
+                if not items:
+                    continue
+                md.append(f"#### {priority} Priority")
+                for item in items:
+                    md.append("")
+                    md.append(f"**{item['title']}**")
+                    md.append(f"- *Description:* {item['description']}")
+                    md.append(f"- *Remediation:* {item['remediation']}")
+                    md.append(f"- *Estimation:* {item['estimation']}")
+                    if item.get("evidence"):
+                        md.append(f"- *Evidence:* `{item['evidence']}`")
+                md.append("")
+
         md.append("---")
         return md
 
@@ -1964,9 +2630,10 @@ class ReportGenerator:
         return md
 
 class WebSecAuditor:
-    def __init__(self):
+    def __init__(self, callback=None):
         self.client = HTTPClient(timeout_seconds=15)
         self.findings = []
+        self.callback = callback
 
     def print_banner(self):
         banner = f"""
@@ -1978,6 +2645,8 @@ class WebSecAuditor:
         print(banner)
 
     def run_scan(self, target_input: str):
+        if self.callback:
+            _current_logger_callback.set(self.callback)
         try:
             target_url = normalize_url(target_input)
             # SSRF Protection Check
@@ -1989,7 +2658,7 @@ class WebSecAuditor:
 
         Logger.info(f"Starting scan for: {target_url}")
         
-        Logger.scan("Phase 1/10: Initial reconnaissance...")
+        Logger.scan("Phase 1/12: Initial reconnaissance...")
         status, headers, body = self.client.get(target_url)
 
         if status <= 0:
@@ -1998,31 +2667,31 @@ class WebSecAuditor:
 
         Logger.success(f"Target reachable (HTTP {status})")
 
-        Logger.scan("Phase 2/10: SSL/TLS analysis...")
+        Logger.scan("Phase 2/12: SSL/TLS analysis...")
         ssl_result = SSLScanner.scan(domain, self.findings)
 
-        Logger.scan("Phase 3/10: Security headers assessment...")
+        Logger.scan("Phase 3/12: Security headers assessment...")
         header_result = HeaderScanner.scan(target_url, headers, self.findings)
 
-        Logger.scan("Phase 4/10: XSS and script injection analysis...")
+        Logger.scan("Phase 4/12: XSS and script injection analysis...")
         xss_result = XSSScanner.scan(target_url, self.client, body, self.findings)
 
-        Logger.scan("Phase 5/10: SQL Injection (SQLi) analysis...")
+        Logger.scan("Phase 5/12: SQL Injection (SQLi) analysis...")
         sqli_result = SQLIScanner.scan(target_url, self.client, self.findings)
 
-        Logger.scan("Phase 6/10: CMS (WordPress) plugin analysis...")
-        cms_result = CMSScanner.scan(target_url, self.client, body, self.findings)
+        Logger.scan("Phase 6/12: WordPress backend quality analysis...")
+        cms_result = WordPressQualityAnalyzer.scan(target_url, self.client, body, self.findings)
 
-        Logger.scan("Phase 7/10: Secret and API Key exposure analysis...")
+        Logger.scan("Phase 7/12: Secret and API Key exposure analysis...")
         secret_result = SecretScanner.scan(target_url, self.client, body, self.findings)
 
-        Logger.scan("Phase 8/10: Deep reconnaissance and sensitive path detection...")
+        Logger.scan("Phase 8/12: Deep reconnaissance and sensitive path detection...")
         recon_result = ReconScanner.scan(target_url, domain, self.client, self.findings)
 
-        Logger.scan("Phase 9/10: Professional SEO Audit (WordPress Standard)...")
+        Logger.scan("Phase 9/12: Professional SEO Audit...")
         seo_result = SEOAnalyzer.analyze(target_url, body, headers, client=self.client)
 
-        Logger.scan("Phase 10/10: Analyzing cookie security attributes...")
+        Logger.scan("Phase 10/12: Analyzing cookie security attributes...")
         cookies = CookieScanner.scan(headers, self.findings)
 
         Logger.scan("Phase 11/12: Mapping visual assets and deep crawling...")
