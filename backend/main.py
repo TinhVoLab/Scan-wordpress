@@ -28,7 +28,7 @@ if len(SCAN_API_KEY) < 16:
     raise RuntimeError("SCAN_API_KEY must be set (min 16 chars). Generate one with: openssl rand -hex 32")
 
 # Exact origin allowlist. In production set ALLOWED_ORIGINS, e.g.
-# "https://xd-shield.web.app,https://xd-shield.firebaseapp.com" (replaces the dev defaults).
+# "https://xd-audit.web.app,https://xd-audit.firebaseapp.com" (replaces the dev defaults).
 # "file://" / "null" are what Electron's loadFile() sends.
 _DEFAULT_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,file://,null"
 ALLOWED_ORIGINS = {o.strip() for o in os.getenv("ALLOWED_ORIGINS", _DEFAULT_ORIGINS).split(",") if o.strip()}
@@ -72,6 +72,31 @@ def rate_limited(ip: str) -> bool:
             for k in [k for k, v in _rate_hits.items() if not v]:
                 del _rate_hits[k]
         return False
+
+# Firebase Auth (web users). Fail closed: a signed-in user is authorized only if their
+# verified email is in ALLOWED_EMAILS or its domain is in ALLOWED_EMAIL_DOMAINS.
+FIREBASE_PROJECT_ID = os.getenv("FIREBASE_PROJECT_ID", "xd-audit")
+ALLOWED_EMAILS = {e.strip().lower() for e in os.getenv("ALLOWED_EMAILS", "").split(",") if e.strip()}
+ALLOWED_EMAIL_DOMAINS = {d.strip().lower() for d in os.getenv("ALLOWED_EMAIL_DOMAINS", "").split(",") if d.strip()}
+
+def verify_firebase_user(id_token_str: str) -> Optional[str]:
+    """Return the user's email if the Firebase ID token is valid and allowlisted, else None."""
+    try:
+        from google.oauth2 import id_token as google_id_token
+        from google.auth.transport import requests as google_requests
+        claims = google_id_token.verify_firebase_token(
+            id_token_str, google_requests.Request(), audience=FIREBASE_PROJECT_ID
+        )
+    except Exception:
+        return None
+    if not claims or claims.get("iss") != f"https://securetoken.google.com/{FIREBASE_PROJECT_ID}":
+        return None
+    if not claims.get("email_verified"):
+        return None
+    email = str(claims.get("email", "")).lower()
+    if email in ALLOWED_EMAILS or email.rsplit("@", 1)[-1] in ALLOWED_EMAIL_DOMAINS:
+        return email
+    return None
 
 app = FastAPI(title="XD-Scan Auditor API")
 
@@ -123,9 +148,15 @@ async def websocket_endpoint(websocket: WebSocket):
             raise ValueError("Invalid request")
         target_url = request_data.get("url")
         token = request_data.get("token")
+        id_token_str = request_data.get("id_token")
 
-        # Security Token Validation (constant-time compare)
-        if not isinstance(token, str) or not hmac.compare_digest(token.encode(), SCAN_API_KEY.encode()):
+        # Authentication: operator/desktop API key (constant-time compare) or allowlisted Firebase user
+        principal = None
+        if isinstance(token, str) and token and hmac.compare_digest(token.encode(), SCAN_API_KEY.encode()):
+            principal = "api-key"
+        elif isinstance(id_token_str, str) and id_token_str:
+            principal = await asyncio.to_thread(verify_firebase_user, id_token_str)
+        if not principal:
             await websocket.send_json({"type": "error", "message": "Unauthorized: Invalid or missing API Key"})
             await websocket.close()
             return
@@ -141,7 +172,7 @@ async def websocket_endpoint(websocket: WebSocket):
             return
         slot_owned = True
 
-        logger.info("scan start ip=%s target=%s", ip, target_url)
+        logger.info("scan start principal=%s ip=%s target=%s", principal, ip, target_url)
 
         # Queue to stream logs from background thread to websocket
         log_queue = asyncio.Queue()

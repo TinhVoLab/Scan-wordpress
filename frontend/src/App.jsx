@@ -44,7 +44,7 @@ function App() {
         }, 4000);
         sock.onopen = () => {
           clearTimeout(timeout);
-          sock.send(JSON.stringify({ url, token: config.token }));
+          sock.send(JSON.stringify({ url, token: config.token, id_token: config.idToken }));
           resolve(sock);
         };
         sock.onerror = () => {
@@ -62,8 +62,11 @@ function App() {
     });
   };
 
-  // Web access key is entered by the user (`/key <value>`) and kept only for this tab session.
-  // Never hardcode it: anything in the bundle is public.
+  // Web users sign in with Google (`/login`); the backend verifies the Firebase ID token.
+  // `/key <value>` remains as an operator fallback, kept only for this tab session.
+  // Never hardcode keys: anything in the bundle is public.
+  // Firebase is loaded lazily so the desktop build never pulls it in.
+  const firebase = () => import('./firebase');
   const KEY_STORAGE = 'xdscan_access_key';
   const getStoredKey = () => {
     try { return sessionStorage.getItem(KEY_STORAGE) || ''; } catch { return ''; }
@@ -79,11 +82,15 @@ function App() {
     }
 
     const key = getStoredKey();
+    let idToken = '';
+    try {
+      idToken = await (await firebase()).getIdToken();
+    } catch { /* not signed in or Firebase unreachable */ }
     const host = window.location.host;
 
     // 2. Local Vite Development (localhost / 127.0.0.1)
     if (host.includes('localhost') || host.includes('127.0.0.1')) {
-      return { wsUrl: 'ws://127.0.0.1:8000/ws/scan', token: key };
+      return { wsUrl: 'ws://127.0.0.1:8000/ws/scan', token: key, idToken };
     }
 
     // 3. Cloud Production (Direct to Cloud Run URL or fallback to host)
@@ -91,19 +98,19 @@ function App() {
     if (envBackend) {
       const cleanUrl = envBackend.replace(/^http/, 'ws').replace(/\/+$/, '');
       const wsUrl = cleanUrl.endsWith('/ws/scan') ? cleanUrl : `${cleanUrl}/ws/scan`;
-      return { wsUrl, token: key };
+      return { wsUrl, token: key, idToken };
     }
 
     const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return { wsUrl: `${wsProto}//${host}/ws/scan`, token: key };
+    return { wsUrl: `${wsProto}//${host}/ws/scan`, token: key, idToken };
   };
 
   const startScan = async (url) => {
     if (!url) return;
     
     const config = await getConfig();
-    if (!config.token) {
-      addLog('WARN', 'Access key required. Type: /key <your-access-key>');
+    if (!config.token && !config.idToken) {
+      addLog('WARN', 'Sign in required. Type: /login');
       return;
     }
     setIsScanning(true);
@@ -149,6 +156,23 @@ function App() {
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !isScanning) {
       const url = input.trim();
+      if (url === '/login') {
+        setInput('');
+        firebase()
+          .then(({ login }) => login())
+          .then((user) => addLog('PASS', `Signed in as ${user.email}`))
+          .catch((err) => addLog('CRIT', `Sign-in failed: ${err.code || err.message}`));
+        return;
+      }
+      if (url === '/logout') {
+        setInput('');
+        storeKey('');
+        firebase()
+          .then(({ logout }) => logout())
+          .then(() => addLog('INFO', 'Signed out.'))
+          .catch(() => addLog('WARN', 'Sign-out failed.'));
+        return;
+      }
       if (url.startsWith('/key')) {
         const key = url.slice(4).trim();
         if (key) {

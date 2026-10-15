@@ -6,6 +6,8 @@ from unittest import mock
 
 os.environ.setdefault("SCAN_API_KEY", "k" * 32)
 os.environ["RATE_LIMIT_PER_HOUR"] = "5"
+os.environ["ALLOWED_EMAILS"] = "owner@x-dmaic.com"
+os.environ["ALLOWED_EMAIL_DOMAINS"] = "team.example"
 
 import websec_auditor
 from websec_auditor import (
@@ -100,6 +102,9 @@ class TestBackendAccessControl(unittest.TestCase):
         for token in [None, "", "tinhvo_premium_2026", "k" * 31]:
             self.assertIn("Unauthorized", self.ws({"url": "example.com", "token": token})["message"])
 
+    def test_forged_id_token_rejected(self):
+        self.assertIn("Unauthorized", self.ws({"url": "example.com", "id_token": "eyJhbGciOiJub25lIn0.e30."})["message"])
+
     def test_foreign_origin_rejected(self):
         for origin in ["https://evil.web.app", "https://attacker.com", "http://localhost.evil.com"]:
             self.assertEqual(self.ws({"url": "x", "token": "k" * 32}, origin=origin), {"closed": 1008})
@@ -138,6 +143,36 @@ class TestBackendAccessControl(unittest.TestCase):
         for _ in range(acquired):
             self.main._scan_slots.release()
         self.assertEqual(acquired, self.main.MAX_CONCURRENT_SCANS)
+
+
+class TestFirebaseAuth(unittest.TestCase):
+    ISS = "https://securetoken.google.com/xd-audit"
+
+    def verify(self, claims):
+        from backend import main
+        with mock.patch("google.oauth2.id_token.verify_firebase_token", return_value=claims):
+            return main.verify_firebase_user("tok")
+
+    def test_allowlisted_users_accepted(self):
+        self.assertEqual(self.verify({"iss": self.ISS, "email": "Owner@x-dmaic.com", "email_verified": True}),
+                         "owner@x-dmaic.com")
+        self.assertEqual(self.verify({"iss": self.ISS, "email": "a@team.example", "email_verified": True}),
+                         "a@team.example")
+
+    def test_rejections(self):
+        cases = [
+            {"iss": self.ISS, "email": "stranger@gmail.com", "email_verified": True},       # not allowlisted
+            {"iss": self.ISS, "email": "owner@x-dmaic.com", "email_verified": False},       # unverified email
+            {"iss": "https://securetoken.google.com/xd-short", "email": "owner@x-dmaic.com",
+             "email_verified": True},                                                       # other project
+            {"iss": self.ISS, "email": "x@evilteam.example", "email_verified": True},       # suffix trick
+        ]
+        for claims in cases:
+            self.assertIsNone(self.verify(claims), claims)
+
+    def test_invalid_token_signature(self):
+        from backend import main
+        self.assertIsNone(main.verify_firebase_user("not-a-jwt"))
 
 
 if __name__ == "__main__":
