@@ -20,7 +20,7 @@ if _proj_root not in sys.path:
 if getattr(sys, 'frozen', False) and sys._MEIPASS not in sys.path:
     sys.path.insert(0, sys._MEIPASS)
 
-from websec_auditor import WebSecAuditor, Logger
+from websec_auditor import WebSecAuditor, Logger, ReportGenerator
 
 # Security: no fallback key. The backend refuses to start without SCAN_API_KEY.
 SCAN_API_KEY = os.environ.get("SCAN_API_KEY", "")
@@ -142,6 +142,29 @@ def consume_public_quota(target_url: str) -> Optional[str]:
         _daily["total"] += 1
         _daily["targets"][host] += 1
     return None
+
+_SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
+
+def public_summary(results: dict) -> dict:
+    """Teaser for anonymous visitors: enough to show value, not the remediation detail.
+    The full report is delivered by the X-DMAIC team after the visitor registers."""
+    security = [f for f in results.get("findings", []) if f.get("category") != "SEO"]
+    risk_rating, _, _, _, counts = ReportGenerator._calculate_risk(security)
+    top = sorted(security, key=lambda f: _SEVERITY_ORDER.get(f.get("severity"), 5))[:3]
+    headers = results.get("headers", {})
+    return {
+        "summary_only": True,
+        "target": results.get("target"),
+        "domain": results.get("domain"),
+        "scan_mode": results.get("scan_mode"),
+        "risk_rating": risk_rating,
+        "severity_counts": counts,
+        "total_findings": len(security),
+        "top_findings": [{"title": f.get("title"), "severity": f.get("severity")} for f in top],
+        "seo_score": results.get("seo", {}).get("score"),
+        "header_score": f"{headers.get('header_score', 0)}/{headers.get('max_score', 0)}",
+        "tls_valid": bool(results.get("ssl", {}).get("certificate_valid")),
+    }
 
 app = FastAPI(title="XD-Scan Auditor API")
 
@@ -268,6 +291,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 slot_owned = False
                 results = await asyncio.wait_for(scan_future, timeout=SCAN_TIMEOUT_SECONDS)
                 if results:
+                    if not principal:
+                        results = public_summary(results)
                     await log_queue.put({"type": "done", "results": results})
                 else:
                     await log_queue.put({"type": "error", "message": "Scan failed or aborted due to safety constraints"})

@@ -1,0 +1,31 @@
+<!--
+  Add to https://x-dmaic.com/register/ next to the existing "Kè X (?ref=kex)" script.
+  Visitors arriving from XD-Scan (?ref=xdscan&website=...&ctx=...) get the website field
+  pre-filled and the scan summary attached to the CRM lead (wa_crm_context), so whoever
+  calls back already knows the site's risk level and top issues.
+  The URL is visitor-controllable: values are validated and capped here, and the CRM
+  must keep escaping wa_crm_context when displaying it.
+-->
+<script>
+// Khách đến từ XD-Scan (?ref=xdscan): điền sẵn website và gắn tóm tắt kết quả scan vào wa_crm_context
+(function () {
+    var params = new URLSearchParams(location.search);
+    if (params.get('ref') !== 'xdscan') return;
+    var form = document.getElementById('wa-crm-registration-form');
+    if (!form) return;
+
+    var site = params.get('website') || '';
+    var siteField = form.querySelector('[name="website_url"]');
+    if (siteField && !siteField.value && /^https?:\/\/[^\s"'<>]{1,200}$/.test(site)) {
+        siteField.value = site;
+    }
+
+    var ctx = (params.get('ctx') || '').replace(/[\u0000-\u001f<>]/g, ' ').slice(0, 500);
+    if (!ctx || form.querySelector('[name="wa_crm_context"]')) return;
+    var input = document.createElement('input');
+    input.type = 'hidden';
+    input.name = 'wa_crm_context';
+    input.value = ctx;
+    form.appendChild(input);
+})();
+</script>

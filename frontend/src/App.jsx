@@ -4,6 +4,85 @@ import remarkGfm from 'remark-gfm';
 import { Terminal, FileText, ChevronLeft, Download } from 'lucide-react';
 import './index.css';
 
+// Visitors who want the full report register on x-dmaic.com; the register page reads
+// ?ref=xdscan&website=&ctx= and attaches the scan summary to the CRM lead (wa_crm_context).
+const LEAD_URL = import.meta.env.VITE_LEAD_URL || 'https://x-dmaic.com/register/';
+const SEVERITY_COLORS = {
+  critical: 'var(--terminal-red)',
+  high: 'var(--terminal-red)',
+  medium: 'var(--terminal-yellow)',
+  low: 'var(--terminal-green)',
+  info: '#888',
+};
+
+const buildLeadUrl = (r) => {
+  const c = r.severity_counts || {};
+  const ctx = [
+    `XD-Scan ${new Date().toISOString().slice(0, 10)}`,
+    r.domain,
+    `Risk ${r.risk_rating}`,
+    `${c.critical || 0} critical/${c.high || 0} high/${c.medium || 0} medium/${c.low || 0} low`,
+    `SEO ${r.seo_score ?? '-'}/100`,
+    `Headers ${r.header_score}`,
+    ...(r.top_findings || []).map((f) => f.title),
+  ].join(' | ').slice(0, 480);
+  const url = new URL(LEAD_URL);
+  url.searchParams.set('ref', 'xdscan');
+  url.searchParams.set('website', r.target || '');
+  url.searchParams.set('ctx', ctx);
+  return url.toString();
+};
+
+function LeadTeaser({ results }) {
+  const c = results.severity_counts || {};
+  return (
+    <div className="results-grid">
+      <div className="stat-card">
+        <span className="stat-title">Mức rủi ro bảo mật</span>
+        <div style={{ fontSize: '18px', color: SEVERITY_COLORS[results.risk_rating?.toLowerCase()] || 'var(--terminal-green)' }}>
+          {results.risk_rating}
+        </div>
+        <div style={{ fontSize: '12px', color: '#888' }}>
+          {c.critical || 0} nghiêm trọng · {c.high || 0} cao · {c.medium || 0} trung bình · {c.low || 0} thấp
+        </div>
+      </div>
+      <div className="stat-card">
+        <span className="stat-title">Chỉ số nhanh</span>
+        <div style={{ fontSize: '13px', lineHeight: '1.8' }}>
+          SSL/TLS: {results.tls_valid ? 'Hợp lệ' : 'Có vấn đề'}<br />
+          Security headers: {results.header_score}<br />
+          SEO: {results.seo_score ?? '-'}/100
+        </div>
+      </div>
+      <div className="stat-card">
+        <span className="stat-title">Vấn đề nổi bật</span>
+        {(results.top_findings || []).map((f, i) => (
+          <div key={i} style={{ fontSize: '12px', margin: '4px 0' }}>
+            <span style={{ color: SEVERITY_COLORS[f.severity] || '#888' }}>[{(f.severity || '').toUpperCase()}]</span> {f.title}
+          </div>
+        ))}
+        {results.total_findings > (results.top_findings || []).length && (
+          <div style={{ fontSize: '12px', color: '#888' }}>
+            … và {results.total_findings - results.top_findings.length} vấn đề khác trong báo cáo đầy đủ.
+          </div>
+        )}
+      </div>
+      <div className="stat-card">
+        <span className="stat-title">Báo cáo đầy đủ</span>
+        <div style={{ fontSize: '12px', color: '#888', marginBottom: '8px' }}>
+          Chi tiết từng lỗi, mức độ ảnh hưởng và hướng dẫn khắc phục — chuyên gia X-DMAIC gửi bạn miễn phí.
+        </div>
+        <a className="action-btn" href={buildLeadUrl(results)} target="_blank" rel="noopener noreferrer">
+          NHẬN BÁO CÁO & TƯ VẤN MIỄN PHÍ
+        </a>
+        <div style={{ fontSize: '11px', color: '#666', marginTop: '8px' }}>
+          Kiểm tra thụ động: chỉ phân tích thông tin công khai, không tấn công thử website.
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function App() {
   const [logs, setLogs] = useState([
     { type: 'INFO', message: 'XD-Scan Industrial Terminal v2.1.0' },
@@ -16,6 +95,7 @@ function App() {
   const [view, setView] = useState('terminal'); // 'terminal', 'security', 'seo', 'full', 'inventory', 'compliance'
   const [reportView, setReportView] = useState('security'); // Sub-view for markdown reports
   const scrollRef = useRef(null);
+  const fullResults = results && !results.summary_only;
   const ws = useRef(null);
 
   useEffect(() => {
@@ -260,7 +340,7 @@ function App() {
         >
           <Terminal size={14} /> TERMINAL
         </button>
-        {results && (
+        {fullResults && (
           <button 
             className={`nav-btn ${view === 'security' ? 'active' : ''}`}
             onClick={() => { setView('security'); setReportView('security'); }}
@@ -268,7 +348,7 @@ function App() {
             <FileText size={14} /> SECURITY AUDIT
           </button>
         )}
-        {results && (
+        {fullResults && (
           <button 
             className={`nav-btn ${view === 'compliance' ? 'active' : ''}`}
             onClick={() => setView('compliance')}
@@ -276,7 +356,7 @@ function App() {
             <FileText size={14} /> COMPLIANCE
           </button>
         )}
-        {results && (
+        {fullResults && (
           <button 
             className={`nav-btn ${view === 'inventory' ? 'active' : ''}`}
             onClick={() => setView('inventory')}
@@ -284,7 +364,7 @@ function App() {
             <FileText size={14} /> ASSETS
           </button>
         )}
-        {results && (
+        {fullResults && (
           <button 
             className={`nav-btn ${view === 'seo' ? 'active' : ''}`}
             onClick={() => setView('seo')}
@@ -292,7 +372,7 @@ function App() {
             <FileText size={14} /> SEO AUDIT
           </button>
         )}
-        {results && (
+        {fullResults && (
           <button 
             className={`nav-btn ${view === 'full' ? 'active' : ''}`}
             onClick={() => { setView('full'); }}
@@ -312,7 +392,9 @@ function App() {
               </div>
             ))}
             
-            {results && (
+            {results?.summary_only && <LeadTeaser results={results} />}
+
+            {fullResults && (
               <div className="results-grid">
                 <div className="stat-card">
                   <span className="stat-title">Security Risk</span>

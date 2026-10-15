@@ -194,6 +194,32 @@ class TestPassiveMode(unittest.TestCase):
         self.assertNotIn("Polyglot", json.dumps(res["findings"]))
 
 
+class TestPublicSummary(unittest.TestCase):
+    def test_summary_hides_report_and_remediation(self):
+        from backend.main import public_summary
+        full = {
+            "target": "https://shop.example/", "domain": "shop.example", "scan_mode": "passive",
+            "findings": [
+                {"title": "Missing CSP", "severity": "medium", "category": "Headers", "remediation": "SECRET-FIX-1"},
+                {"title": "Weak TLS", "severity": "high", "category": "SSL/TLS", "remediation": "SECRET-FIX-2"},
+                {"title": "No meta description", "severity": "low", "category": "SEO", "remediation": "x"},
+            ],
+            "headers": {"header_score": 3, "max_score": 10}, "seo": {"score": 72},
+            "ssl": {"certificate_valid": True},
+            "report_security": "FULL REPORT", "report_full": "FULL", "asset_map": {"pages": []},
+        }
+        out = public_summary(full)
+        dumped = json.dumps(out)
+        self.assertTrue(out["summary_only"])
+        self.assertNotIn("SECRET-FIX", dumped)
+        self.assertNotIn("FULL", dumped)
+        self.assertNotIn("asset_map", out)
+        self.assertEqual(out["top_findings"][0]["title"], "Weak TLS")    # most severe first
+        self.assertEqual(out["total_findings"], 2)                       # SEO excluded
+        self.assertEqual(out["risk_rating"], "HIGH")
+        self.assertEqual(out["header_score"], "3/10")
+
+
 class TestFirebaseAuth(unittest.TestCase):
     ISS = "https://securetoken.google.com/xd-audit"
 
