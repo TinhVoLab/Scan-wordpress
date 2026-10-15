@@ -1,8 +1,12 @@
 import asyncio
 import hmac
 import json
+import logging
 import sys
 import os
+import threading
+import time
+from collections import defaultdict, deque
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -28,6 +32,46 @@ if len(SCAN_API_KEY) < 16:
 # "file://" / "null" are what Electron's loadFile() sends.
 _DEFAULT_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,file://,null"
 ALLOWED_ORIGINS = {o.strip() for o in os.getenv("ALLOWED_ORIGINS", _DEFAULT_ORIGINS).split(",") if o.strip()}
+
+# Abuse / cost limits (per instance). Cloud Run: also cap --max-instances.
+MAX_CONCURRENT_SCANS = int(os.getenv("MAX_CONCURRENT_SCANS", "2"))
+SCAN_TIMEOUT_SECONDS = int(os.getenv("SCAN_TIMEOUT_SECONDS", "600"))
+RATE_LIMIT_PER_HOUR = int(os.getenv("RATE_LIMIT_PER_HOUR", "20"))
+# Number of trusted reverse proxies in front of the app (0 = use the socket peer address).
+TRUSTED_PROXY_HOPS = int(os.getenv("TRUSTED_PROXY_HOPS", "0"))
+MAX_MESSAGE_BYTES = 4096
+MAX_URL_LENGTH = 2048
+
+# Threading semaphore: a slot is released only when the scan thread really finishes,
+# even if the client disconnects or the scan times out.
+_scan_slots = threading.BoundedSemaphore(MAX_CONCURRENT_SCANS)
+_rate_hits = defaultdict(deque)
+_rate_lock = threading.Lock()
+
+logger = logging.getLogger("xdscan")
+
+def client_ip(websocket: WebSocket) -> str:
+    if TRUSTED_PROXY_HOPS > 0:
+        # Each trusted proxy appends the address it saw; entries further left are client-controlled.
+        hops = [h.strip() for h in websocket.headers.get("x-forwarded-for", "").split(",") if h.strip()]
+        if len(hops) >= TRUSTED_PROXY_HOPS:
+            return hops[-TRUSTED_PROXY_HOPS]
+    return websocket.client.host if websocket.client else "unknown"
+
+def rate_limited(ip: str) -> bool:
+    now = time.monotonic()
+    with _rate_lock:
+        hits = _rate_hits[ip]
+        while hits and now - hits[0] > 3600:
+            hits.popleft()
+        if len(hits) >= RATE_LIMIT_PER_HOUR:
+            return True
+        hits.append(now)
+        # Drop idle entries so the table cannot grow without bound
+        if len(_rate_hits) > 10000:
+            for k in [k for k, v in _rate_hits.items() if not v]:
+                del _rate_hits[k]
+        return False
 
 app = FastAPI(title="XD-Scan Auditor API")
 
@@ -58,11 +102,25 @@ async def websocket_endpoint(websocket: WebSocket):
 
     await websocket.accept()
     auditor_task = None
-    
+    ip = client_ip(websocket)
+    # slot_owned: we hold a scan slot that the scan thread has not yet taken over
+    slot_owned = False
+
     try:
+        if rate_limited(ip):
+            await websocket.send_json({"type": "error", "message": "Rate limit exceeded. Try again later."})
+            await websocket.close(code=1008)
+            return
+
         # Receive the target data
-        data = await websocket.receive_text()
+        data = await asyncio.wait_for(websocket.receive_text(), timeout=30)
+        if len(data) > MAX_MESSAGE_BYTES:
+            await websocket.send_json({"type": "error", "message": "Request too large"})
+            await websocket.close(code=1009)
+            return
         request_data = json.loads(data)
+        if not isinstance(request_data, dict):
+            raise ValueError("Invalid request")
         target_url = request_data.get("url")
         token = request_data.get("token")
 
@@ -72,10 +130,18 @@ async def websocket_endpoint(websocket: WebSocket):
             await websocket.close()
             return
 
-        if not target_url:
-            await websocket.send_json({"type": "error", "message": "No URL provided"})
+        if not isinstance(target_url, str) or not target_url.strip() or len(target_url) > MAX_URL_LENGTH:
+            await websocket.send_json({"type": "error", "message": "No valid URL provided"})
             await websocket.close()
             return
+
+        if not _scan_slots.acquire(blocking=False):
+            await websocket.send_json({"type": "error", "message": "Server busy: too many scans running. Try again shortly."})
+            await websocket.close()
+            return
+        slot_owned = True
+
+        logger.info("scan start ip=%s target=%s", ip, target_url)
 
         # Queue to stream logs from background thread to websocket
         log_queue = asyncio.Queue()
@@ -86,18 +152,31 @@ async def websocket_endpoint(websocket: WebSocket):
 
         auditor = WebSecAuditor(callback=sync_log_callback)
 
+        def scan_and_release():
+            try:
+                return auditor.run_scan(target_url)
+            finally:
+                _scan_slots.release()
+
         # Run the scan in a separate thread
         async def run_auditor():
+            nonlocal slot_owned
             try:
-                results = await asyncio.to_thread(auditor.run_scan, target_url)
+                # run_in_executor submits synchronously, so from here the thread owns the slot
+                scan_future = loop.run_in_executor(None, scan_and_release)
+                slot_owned = False
+                results = await asyncio.wait_for(scan_future, timeout=SCAN_TIMEOUT_SECONDS)
                 if results:
                     await log_queue.put({"type": "done", "results": results})
                 else:
                     await log_queue.put({"type": "error", "message": "Scan failed or aborted due to safety constraints"})
+            except asyncio.TimeoutError:
+                await log_queue.put({"type": "error", "message": f"Scan exceeded {SCAN_TIMEOUT_SECONDS}s limit and was aborted"})
             except asyncio.CancelledError:
                 pass
-            except Exception as e:
-                await log_queue.put({"type": "error", "message": str(e)})
+            except Exception:
+                logger.exception("scan failed ip=%s target=%s", ip, target_url)
+                await log_queue.put({"type": "error", "message": "Internal scan error"})
 
         # Start auditor task
         auditor_task = asyncio.create_task(run_auditor())
@@ -111,14 +190,18 @@ async def websocket_endpoint(websocket: WebSocket):
 
     except WebSocketDisconnect:
         print("[INFO] WebSocket client disconnected.")
-    except Exception as e:
+    except Exception:
+        # Never leak internals (stack traces, paths) to the client
+        logger.exception("websocket handler error ip=%s", ip)
         try:
-            await websocket.send_json({"type": "error", "message": str(e)})
+            await websocket.send_json({"type": "error", "message": "Invalid request or internal error"})
         except Exception:
             pass
     finally:
         if auditor_task and not auditor_task.done():
             auditor_task.cancel()
+        if slot_owned:
+            _scan_slots.release()
 
 if __name__ == "__main__":
     import uvicorn

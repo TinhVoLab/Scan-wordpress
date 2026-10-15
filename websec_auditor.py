@@ -335,20 +335,71 @@ def get_ip(domain: str) -> Optional[str]:
 def is_valid_ip(ip: str) -> bool:
     try:
         addr = ipaddress.ip_address(ip)
-        # Block private, loopback, and link-local ranges (SSRF Protection)
-        if addr.is_private or addr.is_loopback or addr.is_link_local:
-            return False
-        return True
+        # Unwrap IPv4-mapped IPv6 (::ffff:10.0.0.1) so it cannot bypass the IPv4 checks
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped:
+            addr = addr.ipv4_mapped
+        # SSRF Protection: only globally routable unicast addresses. is_global excludes
+        # private, loopback, link-local (cloud metadata), CGNAT, reserved and unspecified.
+        return addr.is_global and not addr.is_multicast
     except ValueError:
         return False
+
+class SSRFBlockedError(OSError, ValueError):
+    """Target is not publicly routable. OSError so urllib3 treats it as a failed connection,
+    ValueError so existing validation handlers catch it."""
+
+def resolve_public_addrs(host: str, port: int) -> List[tuple]:
+    """Resolve host and return getaddrinfo entries; raise if ANY address is non-public."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as e:
+        raise SSRFBlockedError(f"Cannot resolve host {host}: {e}")
+    if not infos:
+        raise SSRFBlockedError(f"Cannot resolve host {host}")
+    for info in infos:
+        ip = info[4][0]
+        if not is_valid_ip(ip):
+            raise SSRFBlockedError(f"Security Risk: {host} resolves to an internal or invalid IP ({ip})")
+    return infos
+
+def safe_create_connection(address, timeout=socket._GLOBAL_DEFAULT_TIMEOUT, source_address=None, socket_options=None):
+    """Drop-in for socket.create_connection that validates the resolved IP at connect time
+    and connects to that exact IP (pinning), defeating DNS rebinding and redirects to internal hosts."""
+    host, port = address
+    if host.startswith('[') and host.endswith(']'):
+        host = host[1:-1]
+    last_err = None
+    for family, socktype, proto, _, sockaddr in resolve_public_addrs(host, port):
+        sock = None
+        try:
+            sock = socket.socket(family, socktype, proto)
+            if socket_options:
+                for opt in socket_options:
+                    sock.setsockopt(*opt)
+            if timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(timeout)
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            return sock
+        except OSError as e:
+            last_err = e
+            if sock is not None:
+                sock.close()
+    raise last_err or OSError(f"Could not connect to {host}:{port}")
+
+# Route every requests/urllib3 connection (incl. redirects, TRACE, crawler, SEO checks) through the guard.
+# SSRFBlockedError surfaces as a requests ConnectionError, so callers degrade gracefully.
+if REQUESTS_AVAILABLE:
+    import urllib3.util.connection as _urllib3_connection
+    _urllib3_connection.create_connection = safe_create_connection
 
 def validate_target_url(url: str):
     """Ensure the target is a public, safe URL."""
     parsed = urllib.parse.urlparse(url)
-    domain = parsed.netloc
-    ip = get_ip(domain)
-    if not ip or not is_valid_ip(ip):
-        raise ValueError(f"Security Risk: Target resolves to an internal or invalid IP ({ip})")
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("Only http(s) URLs with a hostname are allowed")
+    resolve_public_addrs(parsed.hostname, parsed.port or (443 if parsed.scheme == "https" else 80))
     return True
 
 def timestamp() -> str:
@@ -358,6 +409,25 @@ def generate_report_filename(domain: str) -> str:
     safe_domain = re.sub(r'[^a-zA-Z0-9.-]', '_', domain)
     date_str = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     return f"websec_report_{safe_domain}_{date_str}.md"
+
+MAX_BODY_BYTES = 5 * 1024 * 1024  # Never buffer more than 5 MB per response
+
+def _read_capped(resp) -> str:
+    """Read at most MAX_BODY_BYTES from a streamed requests response and decode it."""
+    chunks, size = [], 0
+    try:
+        for chunk in resp.iter_content(65536):
+            chunks.append(chunk)
+            size += len(chunk)
+            if size >= MAX_BODY_BYTES:
+                break
+    finally:
+        resp.close()
+    raw = b"".join(chunks)[:MAX_BODY_BYTES]
+    try:
+        return raw.decode(resp.encoding or 'utf-8', errors='replace')
+    except LookupError:
+        return raw.decode('utf-8', errors='replace')
 
 class HTTPClient:
     def __init__(self, timeout_seconds: int = 15):
@@ -375,8 +445,8 @@ class HTTPClient:
             try:
                 resp = self.session.get(url, timeout=req_timeout, 
                                        allow_redirects=allow_redirects, 
-                                       verify=verify)
-                return resp.status_code, dict(resp.headers), resp.text
+                                       verify=verify, stream=True)
+                return resp.status_code, dict(resp.headers), _read_capped(resp)
             except requests.exceptions.SSLError as e:
                 return -2, {}, f"SSL Error: {str(e)}"
             except requests.exceptions.ConnectionError as e:
@@ -400,7 +470,7 @@ class HTTPClient:
                     ctx.verify_mode = ssl.CERT_NONE
 
                 with urllib.request.urlopen(req, timeout=req_timeout, context=ctx) as response:
-                    body = response.read().decode('utf-8', errors='replace')
+                    body = response.read(MAX_BODY_BYTES).decode('utf-8', errors='replace')
                     headers = dict(response.headers)
                     return response.status, headers, body
             except HTTPError as e:
@@ -427,8 +497,8 @@ class HTTPClient:
         if not self.session:
             return 0, {}, ""
         try:
-            resp = self.session.post(url, data=data, timeout=self.timeout)
-            return resp.status_code, dict(resp.headers), resp.text
+            resp = self.session.post(url, data=data, timeout=self.timeout, stream=True)
+            return resp.status_code, dict(resp.headers), _read_capped(resp)
         except Exception as e:
             return -1, {}, str(e)
 
@@ -481,7 +551,7 @@ class SSLScanner:
 
         try:
             context = ssl.create_default_context()
-            with socket.create_connection((domain, 443), timeout=10) as sock:
+            with safe_create_connection((domain, 443), timeout=10) as sock:
                 with context.wrap_socket(sock, server_hostname=domain) as ssock:
                     cert = ssock.getpeercert()
                     cipher = ssock.cipher()
@@ -1682,23 +1752,21 @@ class ReconScanner:
         common_ports = [80, 443, 8080, 8443, 3000, 5000, 8000, 9000]
         for port in common_ports:
             try:
-                sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-                sock.settimeout(1)
-                result_code = sock.connect_ex((domain if not is_valid_ip(domain) else domain, port))
-                if result_code == 0:
-                    result["open_ports"].append(port)
-                    if port in [80, 8080, 3000, 5000, 8000]:
-                        findings.append(SecurityFinding(
-                            category="Network Security",
-                            severity="low",
-                            title=f"Non-Standard HTTP Port Open: {port}",
-                            description=f"Port {port} is accessible and may expose additional services.",
-                            evidence=f"Port {port}/tcp open",
-                            remediation="Close unnecessary ports or restrict via firewall.",
-                            cwe_id="CWE-200"
-                        ))
+                # Raises on closed ports and on non-public IPs (SSRF guard)
+                sock = safe_create_connection((domain, port), timeout=1)
                 sock.close()
-            except:
+                result["open_ports"].append(port)
+                if port in [80, 8080, 3000, 5000, 8000]:
+                    findings.append(SecurityFinding(
+                        category="Network Security",
+                        severity="low",
+                        title=f"Non-Standard HTTP Port Open: {port}",
+                        description=f"Port {port} is accessible and may expose additional services.",
+                        evidence=f"Port {port}/tcp open",
+                        remediation="Close unnecessary ports or restrict via firewall.",
+                        cwe_id="CWE-200"
+                    ))
+            except (OSError, ValueError):
                 pass
 
         status, headers, body = client.get(url)

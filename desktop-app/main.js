@@ -64,7 +64,7 @@ function startBackend() {
     const backendPath = getBackendPath();
     console.log(`Starting backend at: ${backendPath}`);
     backendProcess = spawn(backendPath, [], {
-        env: { ...process.env, SCAN_API_KEY: BACKEND_TOKEN, PORT: String(BACKEND_PORT) },
+        env: { ...process.env, SCAN_API_KEY: BACKEND_TOKEN, PORT: String(BACKEND_PORT), RATE_LIMIT_PER_HOUR: '1000' },
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
     });
