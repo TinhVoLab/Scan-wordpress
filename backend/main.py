@@ -28,7 +28,7 @@ if len(SCAN_API_KEY) < 16:
     raise RuntimeError("SCAN_API_KEY must be set (min 16 chars). Generate one with: openssl rand -hex 32")
 
 # Exact origin allowlist. In production set ALLOWED_ORIGINS, e.g.
-# "https://xd-short.web.app,https://xd-short.firebaseapp.com" (replaces the dev defaults).
+# "https://xd-shield.web.app,https://xd-shield.firebaseapp.com" (replaces the dev defaults).
 # "file://" / "null" are what Electron's loadFile() sends.
 _DEFAULT_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,file://,null"
 ALLOWED_ORIGINS = {o.strip() for o in os.getenv("ALLOWED_ORIGINS", _DEFAULT_ORIGINS).split(",") if o.strip()}
