@@ -100,7 +100,35 @@ class TestBackendAccessControl(unittest.TestCase):
 
     def test_wrong_and_legacy_keys_rejected(self):
         for token in [None, "", "tinhvo_premium_2026", "k" * 31]:
-            self.assertIn("Unauthorized", self.ws({"url": "example.com", "token": token})["message"])
+            self.assertIn("Unauthorized", self.ws({"url": "example.com", "mode": "full", "token": token})["message"])
+        # Invalid credentials are rejected, never silently downgraded to a public scan
+        self.assertIn("Unauthorized", self.ws({"url": "example.com", "token": "wrong"})["message"])
+
+    def test_public_passive_scan_allowed_without_credentials(self):
+        with self.client.websocket_connect("/ws/scan", headers={"origin": "file://"}) as ws:
+            ws.send_text(json.dumps({"url": "http://169.254.169.254"}))
+            msgs = [ws.receive_json()]
+            while msgs[-1]["type"] == "log":
+                msgs.append(ws.receive_json())
+        # Reached the engine (passive mode) and the SSRF guard stopped it
+        self.assertTrue(any("passive" in m.get("message", "") or "Security" in m.get("message", "") for m in msgs))
+        self.assertEqual(msgs[-1]["type"], "error")
+
+    def test_app_check_enforced_for_public(self):
+        with mock.patch.object(self.main, "APP_CHECK_REQUIRED", True):
+            self.assertIn("Verification failed", self.ws({"url": "example.com"})["message"])
+            self.assertIn("Verification failed", self.ws({"url": "example.com", "app_check": "forged"})["message"])
+
+    def test_public_quotas(self):
+        self.main._daily.update(day=None)
+        with mock.patch.object(self.main, "PER_TARGET_DAILY_LIMIT", 2), \
+             mock.patch.object(self.main, "PUBLIC_DAILY_SCAN_LIMIT", 3):
+            self.assertIsNone(self.main.consume_public_quota("victim.com"))
+            self.assertIsNone(self.main.consume_public_quota("https://VICTIM.com/a"))
+            self.assertIn("this website", self.main.consume_public_quota("victim.com/b").lower())
+            self.assertIsNone(self.main.consume_public_quota("other.com"))
+            self.assertIn("capacity", self.main.consume_public_quota("third.com"))
+        self.main._daily.update(day=None)
 
     def test_forged_id_token_rejected(self):
         self.assertIn("Unauthorized", self.ws({"url": "example.com", "id_token": "eyJhbGciOiJub25lIn0.e30."})["message"])
@@ -143,6 +171,27 @@ class TestBackendAccessControl(unittest.TestCase):
         for _ in range(acquired):
             self.main._scan_slots.release()
         self.assertEqual(acquired, self.main.MAX_CONCURRENT_SCANS)
+
+
+class TestPassiveMode(unittest.TestCase):
+    def test_passive_scan_never_runs_intrusive_tests(self):
+        from websec_auditor import WebSecAuditor
+        forbid = mock.Mock(side_effect=AssertionError("intrusive test ran in passive mode"))
+        page = (200, {"Content-Type": "text/html"}, "<html><head><title>t</title></head><body><a href='/a'>a</a></body></html>")
+        with mock.patch.object(websec_auditor, "validate_target_url", return_value=True), \
+             mock.patch.object(websec_auditor.HTTPClient, "get", return_value=page), \
+             mock.patch.object(websec_auditor.HTTPClient, "options", forbid), \
+             mock.patch.object(websec_auditor.HTTPClient, "post", forbid), \
+             mock.patch.object(websec_auditor.SSLScanner, "scan", return_value={}), \
+             mock.patch.object(websec_auditor.SQLIScanner, "scan", forbid), \
+             mock.patch.object(websec_auditor.WordPressQualityAnalyzer, "scan", forbid), \
+             mock.patch.object(websec_auditor, "safe_create_connection", forbid), \
+             mock.patch.object(websec_auditor, "DNSPYTHON_AVAILABLE", False):
+            res = WebSecAuditor().run_scan("https://example.invalid/?q=1", mode="passive")
+        self.assertEqual(res["scan_mode"], "passive")
+        self.assertIn("Active tests", res["report_security"])
+        self.assertIn("NOT TESTED", res["report_compliance"])
+        self.assertNotIn("Polyglot", json.dumps(res["findings"]))
 
 
 class TestFirebaseAuth(unittest.TestCase):

@@ -44,7 +44,13 @@ function App() {
         }, 4000);
         sock.onopen = () => {
           clearTimeout(timeout);
-          sock.send(JSON.stringify({ url, token: config.token, id_token: config.idToken }));
+          sock.send(JSON.stringify({
+            url,
+            mode: config.mode,
+            token: config.token,
+            id_token: config.idToken,
+            app_check: config.appCheck,
+          }));
           resolve(sock);
         };
         sock.onerror = () => {
@@ -75,22 +81,34 @@ function App() {
     try { sessionStorage.setItem(KEY_STORAGE, value); } catch { /* storage unavailable */ }
   };
 
-  const getConfig = async () => {
+  const getConfig = async () => ({ ...(await getEndpoint()), ...(await getCredentials()) });
+
+  const getCredentials = async () => {
+    // Desktop: the endpoint config already carries the per-launch token
+    if (window.backend) return { mode: 'full' };
+    const token = getStoredKey();
+    let idToken = '';
+    let appCheck = '';
+    try {
+      const fb = await firebase();
+      idToken = await fb.getIdToken().catch(() => '');
+      appCheck = await fb.getAppCheckToken().catch(() => '');
+    } catch { /* Firebase SDK unreachable */ }
+    // Team (key or sign-in) gets the full scan; visitors get the free passive scan
+    return { token, idToken, appCheck, mode: token || idToken ? 'full' : 'passive' };
+  };
+
+  const getEndpoint = async () => {
     // 1. Electron Desktop Environment (random per-launch token from main process)
     if (window.backend) {
       return window.backend.getConfig();
     }
 
-    const key = getStoredKey();
-    let idToken = '';
-    try {
-      idToken = await (await firebase()).getIdToken();
-    } catch { /* not signed in or Firebase unreachable */ }
     const host = window.location.host;
 
     // 2. Local Vite Development (localhost / 127.0.0.1)
     if (host.includes('localhost') || host.includes('127.0.0.1')) {
-      return { wsUrl: 'ws://127.0.0.1:8000/ws/scan', token: key, idToken };
+      return { wsUrl: 'ws://127.0.0.1:8000/ws/scan' };
     }
 
     // 3. Cloud Production (Direct to Cloud Run URL or fallback to host)
@@ -98,26 +116,24 @@ function App() {
     if (envBackend) {
       const cleanUrl = envBackend.replace(/^http/, 'ws').replace(/\/+$/, '');
       const wsUrl = cleanUrl.endsWith('/ws/scan') ? cleanUrl : `${cleanUrl}/ws/scan`;
-      return { wsUrl, token: key, idToken };
+      return { wsUrl };
     }
 
     const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return { wsUrl: `${wsProto}//${host}/ws/scan`, token: key, idToken };
+    return { wsUrl: `${wsProto}//${host}/ws/scan` };
   };
 
   const startScan = async (url) => {
     if (!url) return;
     
     const config = await getConfig();
-    if (!config.token && !config.idToken) {
-      addLog('WARN', 'Sign in required. Type: /login');
-      return;
-    }
     setIsScanning(true);
     setScanProgress(0);
     setResults(null);
     setView('terminal');
-    addLog('SCAN', `Initiating Secure Scan for: ${url}...`);
+    addLog('SCAN', config.mode === 'passive'
+      ? `Initiating free passive security check for: ${url}...`
+      : `Initiating full security scan for: ${url}...`);
 
     try {
       ws.current = await connectWS(url, config);

@@ -48,6 +48,7 @@ _scan_slots = threading.BoundedSemaphore(MAX_CONCURRENT_SCANS)
 _rate_hits = defaultdict(deque)
 _rate_lock = threading.Lock()
 
+logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("xdscan")
 
 def client_ip(websocket: WebSocket) -> str:
@@ -96,6 +97,50 @@ def verify_firebase_user(id_token_str: str) -> Optional[str]:
     email = str(claims.get("email", "")).lower()
     if email in ALLOWED_EMAILS or email.rsplit("@", 1)[-1] in ALLOWED_EMAIL_DOMAINS:
         return email
+    return None
+
+# Public (anonymous) passive scans: bot protection and global caps.
+FIREBASE_PROJECT_NUMBER = os.getenv("FIREBASE_PROJECT_NUMBER", "131417927760")
+APP_CHECK_REQUIRED = os.getenv("APP_CHECK_REQUIRED", "false").lower() == "true"
+PUBLIC_DAILY_SCAN_LIMIT = int(os.getenv("PUBLIC_DAILY_SCAN_LIMIT", "200"))
+PER_TARGET_DAILY_LIMIT = int(os.getenv("PER_TARGET_DAILY_LIMIT", "10"))
+
+_jwks_client = None
+
+def verify_app_check(token: str) -> bool:
+    """Verify a Firebase App Check token (proves the request comes from our web app, not a bot)."""
+    global _jwks_client
+    try:
+        import jwt
+        if _jwks_client is None:
+            _jwks_client = jwt.PyJWKClient("https://firebaseappcheck.googleapis.com/v1/jwks", cache_keys=True)
+        key = _jwks_client.get_signing_key_from_jwt(token).key
+        jwt.decode(
+            token, key, algorithms=["RS256"],
+            audience=f"projects/{FIREBASE_PROJECT_NUMBER}",
+            issuer=f"https://firebaseappcheck.googleapis.com/{FIREBASE_PROJECT_NUMBER}",
+        )
+        return True
+    except Exception:
+        return False
+
+_daily_lock = threading.Lock()
+_daily = {"day": None, "total": 0, "targets": defaultdict(int)}
+
+def consume_public_quota(target_url: str) -> Optional[str]:
+    """Count one public scan; return an error message if a daily cap is reached."""
+    from urllib.parse import urlparse
+    host = (urlparse(target_url if "://" in target_url else "https://" + target_url).hostname or "").lower()
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    with _daily_lock:
+        if _daily["day"] != today:
+            _daily.update(day=today, total=0, targets=defaultdict(int))
+        if _daily["total"] >= PUBLIC_DAILY_SCAN_LIMIT:
+            return "Daily free scan capacity reached. Please try again tomorrow."
+        if _daily["targets"][host] >= PER_TARGET_DAILY_LIMIT:
+            return "This website has reached its free scan limit for today."
+        _daily["total"] += 1
+        _daily["targets"][host] += 1
     return None
 
 app = FastAPI(title="XD-Scan Auditor API")
@@ -149,6 +194,10 @@ async def websocket_endpoint(websocket: WebSocket):
         target_url = request_data.get("url")
         token = request_data.get("token")
         id_token_str = request_data.get("id_token")
+        app_check_token = request_data.get("app_check")
+        mode = request_data.get("mode", "passive")
+        if mode not in ("passive", "full"):
+            mode = "passive"
 
         # Authentication: operator/desktop API key (constant-time compare) or allowlisted Firebase user
         principal = None
@@ -156,15 +205,36 @@ async def websocket_endpoint(websocket: WebSocket):
             principal = "api-key"
         elif isinstance(id_token_str, str) and id_token_str:
             principal = await asyncio.to_thread(verify_firebase_user, id_token_str)
-        if not principal:
+        # Credentials, when supplied, must be valid (no silent downgrade to public access)
+        if not principal and (token or id_token_str):
             await websocket.send_json({"type": "error", "message": "Unauthorized: Invalid or missing API Key"})
             await websocket.close()
             return
+        # Intrusive (full) scans are for the team only. Anonymous visitors get passive scans.
+        if mode == "full" and not principal:
+            await websocket.send_json({"type": "error", "message": "Unauthorized: full scan requires team sign-in"})
+            await websocket.close()
+            return
+        if not principal:
+            if APP_CHECK_REQUIRED and not (
+                isinstance(app_check_token, str) and app_check_token
+                and await asyncio.to_thread(verify_app_check, app_check_token)
+            ):
+                await websocket.send_json({"type": "error", "message": "Verification failed. Please reload the page and try again."})
+                await websocket.close()
+                return
 
         if not isinstance(target_url, str) or not target_url.strip() or len(target_url) > MAX_URL_LENGTH:
             await websocket.send_json({"type": "error", "message": "No valid URL provided"})
             await websocket.close()
             return
+
+        if not principal:
+            quota_error = consume_public_quota(target_url)
+            if quota_error:
+                await websocket.send_json({"type": "error", "message": quota_error})
+                await websocket.close()
+                return
 
         if not _scan_slots.acquire(blocking=False):
             await websocket.send_json({"type": "error", "message": "Server busy: too many scans running. Try again shortly."})
@@ -172,7 +242,7 @@ async def websocket_endpoint(websocket: WebSocket):
             return
         slot_owned = True
 
-        logger.info("scan start principal=%s ip=%s target=%s", principal, ip, target_url)
+        logger.info("scan start mode=%s principal=%s ip=%s target=%s", mode, principal or "public", ip, target_url)
 
         # Queue to stream logs from background thread to websocket
         log_queue = asyncio.Queue()
@@ -185,7 +255,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
         def scan_and_release():
             try:
-                return auditor.run_scan(target_url)
+                return auditor.run_scan(target_url, mode=mode)
             finally:
                 _scan_slots.release()
 

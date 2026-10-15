@@ -140,7 +140,7 @@ COMPLIANCE_MAP = {
         "evidence": lambda d: f"{sum(1 for f in d.get('findings_objs', []) if f.severity in ['critical', 'high'])} critical/high findings detected." if any(f.severity in ['critical', 'high'] for f in d.get('findings_objs', [])) else "No critical/high findings."
     },
     "ISO_A8_28": {
-        "id": "A.8.28", "std": "ISO 27001", "name": "Secure Coding",
+        "id": "A.8.28", "std": "ISO 27001", "name": "Secure Coding", "active_only": True,
         "desc": "Analyzes scripts for insecure patterns or injection sinks.",
         "check": lambda d: not any(f.category == "Cross-Site Scripting (XSS)" for f in d.get('findings_objs', [])),
         "evidence": lambda d: f"{sum(1 for f in d.get('findings_objs', []) if f.category == 'Cross-Site Scripting (XSS)')} XSS issues found." if any(f.category == "Cross-Site Scripting (XSS)" for f in d.get('findings_objs', [])) else "No XSS patterns detected."
@@ -152,7 +152,7 @@ COMPLIANCE_MAP = {
         "evidence": lambda d: f"Found {len(d.get('secrets', {}).get('secrets_found', []))} exposed secrets." if d.get('secrets', {}).get('secrets_found') else "No secrets exposed in public assets."
     },
     "ISO_A8_7": {
-        "id": "A.8.7", "std": "ISO 27001", "name": "Protection Against Malware",
+        "id": "A.8.7", "std": "ISO 27001", "name": "Protection Against Malware", "active_only": True,
         "desc": "Detection of unauthorized script injections.",
         "check": lambda d: not any("injection" in f.title.lower() for f in d.get('findings_objs', [])),
         "evidence": lambda d: f"{sum(1 for f in d.get('findings_objs', []) if 'injection' in f.title.lower())} injection patterns found." if any("injection" in f.title.lower() for f in d.get('findings_objs', [])) else "No injection patterns detected."
@@ -170,7 +170,7 @@ COMPLIANCE_MAP = {
         "evidence": lambda d: f"{sum(1 for c in d.get('cookies', []) if not c.get('has_httponly'))} cookies missing HttpOnly." if any(not c.get('has_httponly') for c in d.get('cookies', [])) else "All session cookies have HttpOnly flag."
     },
     "ISO_A8_8": {
-        "id": "A.8.8", "std": "ISO 27001", "name": "Technical Vulnerabilities",
+        "id": "A.8.8", "std": "ISO 27001", "name": "Technical Vulnerabilities", "active_only": True,
         "desc": "Detects outdated or misconfigured CMS (WordPress) software.",
         "check": lambda d: not (d.get('cms', {}).get('detected') and any(
             r['priority'] in ('CRITICAL', 'HIGH') and r['status'] == 'FAIL'
@@ -183,7 +183,7 @@ COMPLIANCE_MAP = {
         )
     },
     "ISO_A8_10": {
-        "id": "A.8.10", "std": "ISO 27001", "name": "Information Deletion",
+        "id": "A.8.10", "std": "ISO 27001", "name": "Information Deletion", "active_only": True,
         "desc": "Ensures no residual backup or configuration files are exposed.",
         "check": lambda d: not any(f.category == "Sensitive Data Exposure" for f in d.get('findings_objs', [])),
         "evidence": lambda d: f"{sum(1 for f in d.get('findings_objs', []) if f.category == 'Sensitive Data Exposure')} sensitive files exposed." if any(f.category == "Sensitive Data Exposure" for f in d.get('findings_objs', [])) else "No backup or config files exposed."
@@ -201,7 +201,7 @@ COMPLIANCE_MAP = {
         "evidence": lambda d: f"Connected to {len(d.get('asset_map', {}).get('external', []))} external domains."
     },
     "ISO_A8_27": {
-        "id": "A.8.27", "std": "ISO 27001", "name": "Secure System Architecture",
+        "id": "A.8.27", "std": "ISO 27001", "name": "Secure System Architecture", "active_only": True,
         "desc": "Evaluates attack surface and exposure of admin paths.",
         "check": lambda d: not any("admin" in sf.get('path', '').lower() for sf in d.get('recon', {}).get('sensitive_files', [])),
         "evidence": lambda d: f"{sum(1 for sf in d.get('recon', {}).get('sensitive_files', []) if 'admin' in sf.get('path', '').lower())} admin paths exposed." if any("admin" in sf.get('path', '').lower() for sf in d.get('recon', {}).get('sensitive_files', [])) else "No administrative interfaces exposed."
@@ -814,7 +814,7 @@ class HeaderScanner:
 
 class XSSScanner:
     @staticmethod
-    def scan(url: str, client: HTTPClient, body: str, findings: List[SecurityFinding]) -> Dict:
+    def scan(url: str, client: HTTPClient, body: str, findings: List[SecurityFinding], active: bool = True) -> Dict:
         Logger.scan("Scanning for XSS vulnerabilities and malicious scripts...")
         result = {
             "malicious_patterns_found": [],
@@ -892,7 +892,7 @@ class XSSScanner:
                         ))
 
         parsed = urllib.parse.urlparse(url)
-        if parsed.query:
+        if active and parsed.query:
             polyglots = [
                 "'\"><img src=x onerror=alert(1)>",
                 "javascript:/*--></title></style></textarea></script></xmp><svg/onload=+',calc(1)'+>",
@@ -1696,6 +1696,7 @@ class SecretScanner:
         }
 
         # Find JS files
+        js_files = re.findall(r'src\s*=\s*["\']([^"\']+\.js[^"\']*)["\']', body)
         for js_path in list(set(js_files))[:10]: # Scan top 10 JS files to be efficient
             js_url = urllib.parse.urljoin(url, js_path)
 
@@ -1728,7 +1729,7 @@ class SecretScanner:
 
 class ReconScanner:
     @staticmethod
-    def scan(url: str, domain: str, client: HTTPClient, findings: List[SecurityFinding]) -> Dict:
+    def scan(url: str, domain: str, client: HTTPClient, findings: List[SecurityFinding], active: bool = True) -> Dict:
         Logger.scan("Performing reconnaissance...")
         result = {
             "ip_address": get_ip(domain),
@@ -1749,7 +1750,7 @@ class ReconScanner:
                 except Exception:
                     pass
 
-        common_ports = [80, 443, 8080, 8443, 3000, 5000, 8000, 9000]
+        common_ports = [80, 443, 8080, 8443, 3000, 5000, 8000, 9000] if active else []
         for port in common_ports:
             try:
                 # Raises on closed ports and on non-public IPs (SSRF guard)
@@ -1809,6 +1810,10 @@ class ReconScanner:
 
         if result["technology_stack"]:
             Logger.info(f"Detected technologies: {', '.join(result['technology_stack'][:5])}")
+
+        if not active:
+            # Passive mode: no path brute-forcing, OPTIONS or TRACE probes
+            return result
 
         parsed_target = urllib.parse.urlparse(url)
         base_url = f"{parsed_target.scheme}://{parsed_target.netloc}"
@@ -2029,7 +2034,15 @@ class ReportGenerator:
     @staticmethod
     def _evaluate_compliance(data):
         results = {}
+        passive = data.get('scan_mode') == 'passive'
         for key, config in COMPLIANCE_MAP.items():
+            if passive and config.get("active_only"):
+                results[key] = {
+                    "id": config["id"], "std": config["std"], "name": config["name"],
+                    "desc": config["desc"], "status": "NOT_TESTED",
+                    "evidence": "Requires an active (authorized) scan."
+                }
+                continue
             try:
                 is_pass = config["check"](data)
                 results[key] = {
@@ -2102,12 +2115,20 @@ class ReportGenerator:
             f"| **Target** | `{target}` |",
             f"| **Scan Date** | {timestamp()} |",
             f"| **Scanner Version** | {VERSION} |",
-            f"| **Scan Type** | Automated Web Security Assessment |",
+            f"| **Scan Type** | {'Passive (non-intrusive) Web Security Assessment' if data.get('scan_mode') == 'passive' else 'Automated Web Security Assessment'} |",
             f"| **Risk Rating** | **{risk_rating}** |",
             f"| **Risk Score** | {risk_score}/{max_p} ({risk_p:.1f}%) |",
             f"| **Total Findings** | {len(findings)} |",
             ""
         ]
+        if data.get('scan_mode') == 'passive':
+            md += [
+                "> [!NOTE]",
+                "> Passive scan: only publicly visible information was analyzed (TLS, headers, cookies, DNS, page content).",
+                "> Active tests (SQL injection, XSS payloads, sensitive file discovery, port scan, CMS probing) were NOT performed.",
+                "> Request an authorized deep scan for full coverage.",
+                ""
+            ]
         return md
 
     @staticmethod
@@ -2523,7 +2544,7 @@ class ReportGenerator:
     @staticmethod
     def _gen_compliance_summary(data):
         results = data.get('compliance_results', {})
-        total = len(results)
+        total = sum(1 for r in results.values() if r['status'] != "NOT_TESTED")
         passed = sum(1 for r in results.values() if r['status'] == "PASS")
         score = (passed / total) * 100 if total > 0 else 0
         
@@ -2552,7 +2573,7 @@ class ReportGenerator:
             "|----|------|--------|----------|"
         ]
         for cid, r in relevant.items():
-            icon = "✅ PASS" if r['status'] == "PASS" else "❌ FAIL"
+            icon = {"PASS": "✅ PASS", "FAIL": "❌ FAIL"}.get(r['status'], "⚪ NOT TESTED")
             md.append(f"| {r['id']} | {r['name']} | {icon} | {r['evidence']} |")
         
         md.append("")
@@ -2712,7 +2733,10 @@ class WebSecAuditor:
         """
         print(banner)
 
-    def run_scan(self, target_input: str):
+    def run_scan(self, target_input: str, mode: str = "full"):
+        """mode='passive' only reads public content (safe for untrusted/public users);
+        mode='full' adds intrusive tests and must only run against authorized targets."""
+        active = mode != "passive"
         if self.callback:
             _current_logger_callback.set(self.callback)
         try:
@@ -2724,7 +2748,7 @@ class WebSecAuditor:
             Logger.error(f"Security Alert: {e}")
             return None
 
-        Logger.info(f"Starting scan for: {target_url}")
+        Logger.info(f"Starting {'full' if active else 'passive'} scan for: {target_url}")
         
         Logger.scan("Phase 1/12: Initial reconnaissance...")
         status, headers, body = self.client.get(target_url)
@@ -2742,19 +2766,19 @@ class WebSecAuditor:
         header_result = HeaderScanner.scan(target_url, headers, self.findings)
 
         Logger.scan("Phase 4/12: XSS and script injection analysis...")
-        xss_result = XSSScanner.scan(target_url, self.client, body, self.findings)
+        xss_result = XSSScanner.scan(target_url, self.client, body, self.findings, active=active)
 
-        Logger.scan("Phase 5/12: SQL Injection (SQLi) analysis...")
-        sqli_result = SQLIScanner.scan(target_url, self.client, self.findings)
+        Logger.scan("Phase 5/12: SQL Injection (SQLi) analysis" + ("..." if active else " skipped (passive mode)"))
+        sqli_result = SQLIScanner.scan(target_url, self.client, self.findings) if active else {}
 
-        Logger.scan("Phase 6/12: WordPress backend quality analysis...")
-        cms_result = WordPressQualityAnalyzer.scan(target_url, self.client, body, self.findings)
+        Logger.scan("Phase 6/12: WordPress backend quality analysis" + ("..." if active else " skipped (passive mode)"))
+        cms_result = WordPressQualityAnalyzer.scan(target_url, self.client, body, self.findings) if active else {}
 
         Logger.scan("Phase 7/12: Secret and API Key exposure analysis...")
         secret_result = SecretScanner.scan(target_url, self.client, body, self.findings)
 
         Logger.scan("Phase 8/12: Deep reconnaissance and sensitive path detection...")
-        recon_result = ReconScanner.scan(target_url, domain, self.client, self.findings)
+        recon_result = ReconScanner.scan(target_url, domain, self.client, self.findings, active=active)
 
         Logger.scan("Phase 9/12: Professional SEO Audit...")
         seo_result = SEOAnalyzer.analyze(target_url, body, headers, client=self.client)
@@ -2763,7 +2787,7 @@ class WebSecAuditor:
         cookies = CookieScanner.scan(headers, self.findings)
 
         Logger.scan("Phase 11/12: Mapping visual assets and deep crawling...")
-        mapper = AssetMapper(self.client)
+        mapper = AssetMapper(self.client) if active else AssetMapper(self.client, max_urls=10, max_depth=1)
         asset_results, graph_data = mapper.scan(target_url)
 
         Logger.scan("Phase 12/12: Evaluating ISO 27001 & SOC 2 Compliance...")
@@ -2772,6 +2796,7 @@ class WebSecAuditor:
         report_data = {
             "target": target_url,
             "domain": domain,
+            "scan_mode": "full" if active else "passive",
             "findings": [f.to_dict() for f in self.findings],
             "findings_objs": self.findings, # Needed for _calculate_risk
             "ssl": ssl_result,
