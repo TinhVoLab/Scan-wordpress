@@ -214,4 +214,14 @@ table.mini tr { break-inside: avoid; }
 .closing-contact div { display: grid; grid-template-columns: 20mm 1fr; align-items: baseline; }
 .closing-contact dt { font-size: 7pt; letter-spacing: .14em; text-transform: uppercase; color: var(--lime); font-weight: 600; }
 .closing-contact dd { margin: 0; white-space: nowrap; font-size: 10pt; color: var(--on-navy); font-weight: 500; }
+
+/* ---------- SEO: Core Web Vitals tiles ---------- */
+.cwv { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4mm; margin: 2.5mm 0 7mm; }
+.cwv-item { border-top: 2px solid var(--rule); padding-top: 2mm; }
+.cwv-item.rate-good { border-top-color: var(--sev-low); } .cwv-item.rate-mid { border-top-color: var(--sev-medium); }
+.cwv-item.rate-poor { border-top-color: var(--sev-critical); }
+.cwv-value { font-size: 17pt; font-weight: 800; color: var(--navy); line-height: 1.15; margin-top: 1mm; letter-spacing: -.01em; }
+.cwv-value span { font-size: 8pt; font-weight: 500; color: var(--ink-3); }
+.cwv-rate { font-size: 7.5pt; font-weight: 600; margin-top: .5mm; color: var(--ink-2); }
+.rate-good .cwv-rate { color: var(--sev-low); } .rate-poor .cwv-rate { color: var(--sev-critical); } .rate-mid .cwv-rate { color: oklch(0.6 0.13 75); }
 `;

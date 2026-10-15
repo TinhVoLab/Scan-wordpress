@@ -22,9 +22,9 @@ export function reportId(domain, date) {
   return `XDS-${ymd}-${h.toString(36).toUpperCase().slice(0, 5)}`;
 }
 
-const Severity = ({ s }) => <span className={`sev sev-${s}`}>{SEVERITY_VI[s] || s}</span>;
+export const Severity = ({ s }) => <span className={`sev sev-${s}`}>{SEVERITY_VI[s] || s}</span>;
 
-function Section({ no, title, children, breakBefore = true }) {
+export function Section({ no, title, children, breakBefore = true }) {
   return (
     <section className={breakBefore ? 'page-break' : ''}>
       <header className="section-head">
@@ -38,7 +38,7 @@ function Section({ no, title, children, breakBefore = true }) {
 
 const COUNT_LABELS = [['critical', 'nghiêm trọng'], ['high', 'cao'], ['medium', 'trung bình'], ['low', 'thấp']];
 
-function Cover({ results, a, meta }) {
+export function Cover({ results, a, meta, eyebrow = 'Báo cáo đánh giá bảo mật website', kicker = 'Xếp hạng bảo mật tổng thể', scanType, gradeText = GRADE_TEXT }) {
   const full = results.scan_mode !== 'passive';
   const counts = COUNT_LABELS.filter(([s]) => a.counts[s]).map(([s, label]) => `${a.counts[s]} ${label}`).join('  ·  ');
   return (
@@ -49,7 +49,7 @@ function Cover({ results, a, meta }) {
         <span className="cover-flag">Tài liệu mật</span>
       </div>
       <div className="cover-main">
-        <div className="cover-eyebrow">Báo cáo đánh giá bảo mật website</div>
+        <div className="cover-eyebrow">{eyebrow}</div>
         <h1 className="cover-domain">{results.domain}</h1>
         {(meta.client || meta.clientLogo) && (
           <div className="cover-client-row">
@@ -62,15 +62,15 @@ function Cover({ results, a, meta }) {
         <div className="cover-verdict">
           <div className={`cover-grade g-${a.overallGrade}`}>{a.overallGrade}</div>
           <div>
-            <div className="cover-kicker">Xếp hạng bảo mật tổng thể  ·  {a.overallScore} / 100</div>
-            <div className="cover-verdict-text">{GRADE_TEXT[a.overallGrade]}</div>
+            <div className="cover-kicker">{kicker}  ·  {a.overallScore} / 100</div>
+            <div className="cover-verdict-text">{gradeText[a.overallGrade]}</div>
             <div className="cover-counts">{counts || 'Không phát hiện vấn đề đáng kể'}</div>
           </div>
         </div>
         <dl className="cover-meta">
           <div><dt>Mã báo cáo</dt><dd>{meta.id}</dd></div>
           <div><dt>Ngày đánh giá</dt><dd>{fmtDate(meta.date)}</dd></div>
-          <div><dt>Loại đánh giá</dt><dd>{full ? 'Toàn diện, có ủy quyền' : 'Thụ động, không xâm nhập'}</dd></div>
+          <div><dt>Loại đánh giá</dt><dd>{scanType || (full ? 'Toàn diện, có ủy quyền' : 'Thụ động, không xâm nhập')}</dd></div>
           <div><dt>Phạm vi</dt><dd>{results.target}</dd></div>
           <div><dt>Thực hiện bởi</dt><dd>{meta.preparedBy || COMPANY.name}</dd></div>
           <div><dt>Phiên bản</dt><dd>1.0</dd></div>
@@ -142,9 +142,9 @@ function ExecutiveSummary({ a }) {
   );
 }
 
-function ActionPlan({ a }) {
+export function ActionPlan({ a, no = '02' }) {
   return (
-    <Section no="02" title="Kế hoạch hành động">
+    <Section no={no} title="Kế hoạch hành động">
       {a.comparison && (
         <div className="progress">
           <h4>Tiến độ so với lần đánh giá {a.comparison.date ? `ngày ${fmtDate(new Date(a.comparison.date))}` : 'trước'}</h4>
@@ -203,9 +203,9 @@ function ActionPlan({ a }) {
   );
 }
 
-function Findings({ a }) {
+export function Findings({ a, no = '03', evidenceLabel = 'Bằng chứng' }) {
   return (
-    <Section no="03" title="Chi tiết phát hiện">
+    <Section no={no} title="Chi tiết phát hiện">
       {a.groups.map((g) => (
         <article key={g.ref} className="finding">
           <aside className="finding-aside">
@@ -225,7 +225,7 @@ function Findings({ a }) {
             <ol>{g.fix.map((s, i) => <li key={i}>{s}</li>)}</ol>
             {g.evidences.length > 0 && (
               <>
-                <h4>Bằng chứng</h4>
+                <h4>{evidenceLabel}</h4>
                 {g.evidences.slice(0, 5).map((e, i) => <code key={i} className="evidence">{String(e).slice(0, 240)}</code>)}
                 {g.evidences.length > 5 && <p className="muted">Và {g.evidences.length - 5} vị trí khác.</p>}
               </>
@@ -356,20 +356,27 @@ function Scope({ results, meta }) {
 
 // Booking QR goes to the existing x-dmaic.com register form; ref=xdscan pre-fills the
 // website and tags the CRM lead with the report id (ASCII keeps the QR small).
-export const bookingUrl = (results, meta) => {
+export const bookingUrl = (results, meta, topic = 'review') => {
   const url = new URL('https://x-dmaic.com/register/');
   url.searchParams.set('ref', 'xdscan');
   url.searchParams.set('website', results.target || '');
-  url.searchParams.set('ctx', `Booking review of report ${meta.id}`);
+  url.searchParams.set('ctx', `Booking ${topic} of report ${meta.id}`);
   return url.toString();
 };
 
-function Closing({ results, meta }) {
-  const services = [
+const SECURITY_CTA = {
+  heading: 'Đặt lịch 30 phút trao đổi kết quả, miễn phí',
+  lead: 'Chuyên gia X-DMAIC cùng đội ngũ của bạn đi qua từng phát hiện và thống nhất lộ trình khắc phục phù hợp ngân sách.',
+  topic: 'review',
+  services: [
     ['Khắc phục trọn gói', 'Đội ngũ X-DMAIC xử lý toàn bộ kế hoạch hành động và nghiệm thu bằng một lần đánh giá lại.'],
     ['Giám sát định kỳ', 'Đánh giá hằng tháng, theo dõi tiến độ và cảnh báo sớm khi phát sinh rủi ro mới.'],
     ['Tư vấn chuyên sâu', 'Kiểm thử xâm nhập thủ công, tăng cường bảo mật WordPress, chuẩn bị đánh giá tuân thủ.'],
-  ];
+  ],
+};
+
+export function Closing({ results, meta, cta = SECURITY_CTA }) {
+  const { services } = cta;
   return (
     <section className="closing">
       <BrandMark className="closing-mark" mirrored />
@@ -377,10 +384,10 @@ function Closing({ results, meta }) {
       <div className="closing-body">
         <div>
           <div className="cover-eyebrow">Bước tiếp theo</div>
-          <h2>Đặt lịch 30 phút trao đổi kết quả, miễn phí</h2>
-          <p className="closing-lead">Chuyên gia X-DMAIC cùng đội ngũ của bạn đi qua từng phát hiện và thống nhất lộ trình khắc phục phù hợp ngân sách.</p>
+          <h2>{cta.heading}</h2>
+          <p className="closing-lead">{cta.lead}</p>
           <div className="cta">
-            <QrCode className="qr" text={bookingUrl(results, meta)} />
+            <QrCode className="qr" text={bookingUrl(results, meta, cta.topic)} />
             <div>
               <div className="cta-title">Quét mã để đặt lịch</div>
               <div className="cta-sub">hoặc gọi {COMPANY.phones[0]}</div>
@@ -410,6 +417,22 @@ function Closing({ results, meta }) {
   );
 }
 
+export function wrapDocument(body, domain, id, label) {
+  // Domain comes from scan data: restrict it before using it in a CSS string or file name
+  const safeDomain = String(domain || 'website').toLowerCase().replace(/[^a-z0-9.-]/g, '');
+  const title = `${label.file}-${safeDomain}-${id}`;
+  const footer = '"Be Vietnam Pro", -apple-system, Arial, sans-serif';
+  const pageCss = `
+@page {
+  @bottom-left { font-family: ${footer}; content: "X-DMAIC  ·  ${label.footer} ${safeDomain}  ·  Tài liệu mật"; font-size: 7pt; color: oklch(0.62 0.015 262); }
+  @bottom-right { font-family: ${footer}; content: counter(page) " / " counter(pages); font-size: 7pt; color: oklch(0.62 0.015 262); }
+}
+@page cover { @bottom-left { content: none; } @bottom-right { content: none; } }
+@page closing { @bottom-left { content: none; } @bottom-right { content: none; } }`;
+  const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>${title}</title><style>${REPORT_CSS}${pageCss}</style></head><body>${body}</body></html>`;
+  return { html, title };
+}
+
 export function buildReportHtml(results, meta, previous) {
   const a = analyze(results, previous);
   const body = renderToStaticMarkup(
@@ -423,17 +446,6 @@ export function buildReportHtml(results, meta, previous) {
       <Closing results={results} meta={meta} />
     </main>
   );
-  // Domain comes from scan data: restrict it before using it in a CSS string or file name
-  const safeDomain = String(results.domain || 'website').toLowerCase().replace(/[^a-z0-9.-]/g, '');
-  const title = `Bao-cao-bao-mat-${safeDomain}-${meta.id}`;
-  const footer = '"Be Vietnam Pro", -apple-system, Arial, sans-serif';
-  const pageCss = `
-@page {
-  @bottom-left { font-family: ${footer}; content: "X-DMAIC  ·  Báo cáo bảo mật ${safeDomain}  ·  Tài liệu mật"; font-size: 7pt; color: oklch(0.62 0.015 262); }
-  @bottom-right { font-family: ${footer}; content: counter(page) " / " counter(pages); font-size: 7pt; color: oklch(0.62 0.015 262); }
-}
-@page cover { @bottom-left { content: none; } @bottom-right { content: none; } }
-@page closing { @bottom-left { content: none; } @bottom-right { content: none; } }`;
-  const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>${title}</title><style>${REPORT_CSS}${pageCss}</style></head><body>${body}</body></html>`;
+  const { html, title } = wrapDocument(body, results.domain, meta.id, { file: 'Bao-cao-bao-mat', footer: 'Báo cáo bảo mật' });
   return { html, analysis: a, title };
 }

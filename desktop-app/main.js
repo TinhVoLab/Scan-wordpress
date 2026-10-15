@@ -7,6 +7,7 @@ const http = require('http');
 const crypto = require('crypto');
 
 const BACKEND_PORT = process.env.PORT || 8000;
+const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 const BACKEND_TOKEN = process.env.SCAN_API_KEY || crypto.randomBytes(16).toString('hex');
 const MAX_WAIT_SECONDS = 15;
 
@@ -64,7 +65,7 @@ function startBackend() {
     const backendPath = getBackendPath();
     console.log(`Starting backend at: ${backendPath}`);
     backendProcess = spawn(backendPath, [], {
-        env: { ...process.env, SCAN_API_KEY: BACKEND_TOKEN, PORT: String(BACKEND_PORT), RATE_LIMIT_PER_HOUR: '1000' },
+        env: { ...process.env, SCAN_API_KEY: BACKEND_TOKEN, PORT: String(BACKEND_PORT), RATE_LIMIT_PER_HOUR: '1000', XDSCAN_SETTINGS: settingsFile() },
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
     });
@@ -119,13 +120,24 @@ const readHistory = (domain) => {
     try { return JSON.parse(fs.readFileSync(historyFile(domain), 'utf8')); } catch { return []; }
 };
 
-ipcMain.handle('get-last-scan', (_event, domain) => {
-    const history = readHistory(domain);
+// kind: 'security' | 'seo' (entries saved before reports had kinds are security reports)
+ipcMain.handle('get-last-scan', (_event, domain, kind = 'security') => {
+    const history = readHistory(domain).filter((e) => (e.kind || 'security') === kind);
     return history.length ? history[history.length - 1] : null;
 });
 
+// Local settings (e.g. Google PageSpeed API key); the backend re-reads the file on each use
+ipcMain.handle('set-setting', (_event, key, value) => {
+    if (!['pagespeedApiKey'].includes(key) || typeof value !== 'string' || value.length > 200) throw new Error('Invalid setting');
+    let settings = {};
+    try { settings = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { /* first write */ }
+    settings[key] = value.trim();
+    fs.writeFileSync(settingsFile(), JSON.stringify(settings), { encoding: 'utf8', mode: 0o600 });
+    return true;
+});
+
 ipcMain.handle('save-scan', (_event, domain, entry) => {
-    const history = readHistory(domain).concat([entry]).slice(-10);
+    const history = readHistory(domain).concat([entry]).slice(-20);
     fs.writeFileSync(historyFile(domain), JSON.stringify(history), { encoding: 'utf8', mode: 0o600 });
     return true;
 });

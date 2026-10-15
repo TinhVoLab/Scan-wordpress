@@ -285,7 +285,7 @@ const CATEGORY_KB = {
   'Configuration': { title: 'Cấu hình chưa an toàn', owner: OWNER.hosting },
 };
 
-const SEVERITY_PLAN = {
+export const SEVERITY_PLAN = {
   critical: { bucket: 0, label: 'Xử lý ngay (trong 72 giờ)' },
   high: { bucket: 0, label: 'Xử lý ngay (trong 7 ngày)' },
   medium: { bucket: 1, label: 'Trong 30 ngày' },

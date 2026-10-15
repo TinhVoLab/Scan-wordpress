@@ -262,6 +262,20 @@ function App() {
           .catch((err) => addLog('CRIT', `Sign-in failed: ${err.code || err.message}`));
         return;
       }
+      if (url.startsWith('/pagespeed')) {
+        const key = url.slice(10).trim();
+        setInput('');
+        if (!window.backend?.setSetting) {
+          addLog('WARN', 'Lệnh /pagespeed chỉ dùng trong ứng dụng desktop.');
+        } else if (!key) {
+          addLog('WARN', 'Cách dùng: /pagespeed <Google PageSpeed API key>');
+        } else {
+          window.backend.setSetting('pagespeedApiKey', key)
+            .then(() => addLog('PASS', 'Đã lưu PageSpeed API key. Lần quét tới sẽ đo Core Web Vitals.'))
+            .catch(() => addLog('CRIT', 'Không lưu được PageSpeed API key.'));
+        }
+        return;
+      }
       if (url === '/logout') {
         setInput('');
         storeKey('');
@@ -321,7 +335,7 @@ function App() {
       preparedBy = localStorage.getItem('xdscan_prepared_by') || '';
       preparedTitle = localStorage.getItem('xdscan_prepared_title') || '';
     } catch { /* storage unavailable */ }
-    setExportForm({ client: '', authorization: '', preparedBy, preparedTitle, clientLogo: '' });
+    setExportForm({ kind: 'security', client: '', authorization: '', preparedBy, preparedTitle, clientLogo: '' });
   };
 
   // Client logo for the cover: raster formats only (no SVG), small enough to embed
@@ -340,26 +354,31 @@ function App() {
     setExporting(true);
     try {
       // Loaded on demand: react-dom/server and the report stylesheet are only needed here
+      const seoReport = exportForm.kind === 'seo';
       const { buildReportHtml, reportId } = await import('./report/ReportDocument');
+      const build = seoReport ? (await import('./report/SeoReportDocument')).buildSeoReportHtml : buildReportHtml;
       const date = new Date();
       const meta = { ...exportForm, date, id: reportId(results.domain, date) };
       try {
         localStorage.setItem('xdscan_prepared_by', exportForm.preparedBy);
         localStorage.setItem('xdscan_prepared_title', exportForm.preparedTitle);
       } catch { /* storage unavailable */ }
-      const previous = window.backend?.getLastScan ? await window.backend.getLastScan(results.domain) : null;
-      const { html, analysis, title } = buildReportHtml(results, meta, previous);
+      const previous = window.backend?.getLastScan ? await window.backend.getLastScan(results.domain, exportForm.kind) : null;
+      const { html, analysis, title } = build(results, meta, previous);
 
       if (window.backend?.exportPdf) {
         const res = await window.backend.exportPdf(html, title);
         if (res.saved) {
           // The delivered report becomes the baseline for the next assessment's progress section
           await window.backend.saveScan(results.domain, {
+            kind: exportForm.kind,
             savedAt: date.toISOString(),
             reportId: meta.id,
             client: meta.client,
             grade: analysis.overallGrade,
-            findings: results.findings.map((f) => ({ title: f.title, severity: f.severity, category: f.category })),
+            ...(seoReport
+              ? { issues: analysis.groups.map((g) => ({ id: g.id, titleVi: g.titleVi })) }
+              : { findings: results.findings.map((f) => ({ title: f.title, severity: f.severity, category: f.category })) }),
           });
           addLog('PASS', `Đã xuất báo cáo ${meta.id} (xếp hạng ${analysis.overallGrade}): ${res.filePath}`);
         }
@@ -383,6 +402,13 @@ function App() {
         <div className="modal-backdrop" onClick={() => !exporting && setExportForm(null)}>
           <div className="modal" onClick={(e) => e.stopPropagation()}>
             <h3>Xuất báo cáo PDF cho khách hàng</h3>
+            <label>
+              Loại báo cáo
+              <select value={exportForm.kind} onChange={(e) => setExportForm({ ...exportForm, kind: e.target.value })}>
+                <option value="security">Đánh giá bảo mật</option>
+                <option value="seo">Đánh giá SEO</option>
+              </select>
+            </label>
             <label>
               Khách hàng
               <input autoFocus value={exportForm.client} placeholder="Công ty TNHH ABC"
