@@ -58,6 +58,17 @@ describe('analyze', () => {
     expect(a.groups[1].evidences).toEqual(['PHPSESSID', 'cart']);
   });
 
+  it('merges different signals of the same issue at the worst severity', () => {
+    const a = analyze({ findings: [
+      f('Inline Event Handlers Detected', 'medium', 'Cross-Site Scripting (XSS)', 'onclick'),
+      f('Potential DOM-based XSS', 'high', 'Cross-Site Scripting (XSS)', 'innerHTML'),
+    ] }, null);
+    expect(a.groups).toHaveLength(1);
+    expect(a.groups[0].severity).toBe('high');
+    expect(a.groups[0].bucket).toBe(0);
+    expect(a.groups[0].evidences).toEqual(['onclick', 'innerHTML']);
+  });
+
   it('caps the overall grade and reports why', () => {
     const a = analyze(results, null);
     expect(a.overallGrade).toBe('D');

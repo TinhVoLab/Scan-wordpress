@@ -1,6 +1,6 @@
 /* eslint-disable react-refresh/only-export-components -- static PDF renderer, not hot-reloaded UI */
 import { renderToStaticMarkup } from 'react-dom/server';
-import logo from '../assets/xdmaic-logo.webp?inline';
+import logoWhite from '../assets/xdmaic-logo-white.webp?inline';
 import { analyze, GRADE_TEXT, SEVERITY_ORDER, SEVERITY_VI } from './analyze';
 import { PLAN_BUCKETS } from './knowledge';
 import { REPORT_CSS } from './reportStyles';
@@ -21,78 +21,87 @@ export function reportId(domain, date) {
   return `XDS-${ymd}-${h.toString(36).toUpperCase().slice(0, 5)}`;
 }
 
-const SeverityBadge = ({ s }) => <span className={`sev sev-${s}`}>{SEVERITY_VI[s] || s}</span>;
-const GradeBadge = ({ g, size = 'lg' }) => <span className={`grade grade-${g} grade-${size}`}>{g}</span>;
+const Severity = ({ s }) => <span className={`sev sev-${s}`}>{SEVERITY_VI[s] || s}</span>;
 
 function Section({ no, title, children, breakBefore = true }) {
   return (
     <section className={breakBefore ? 'page-break' : ''}>
-      <h2 className="section-title"><span className="section-no">{no}</span>{title}</h2>
+      <header className="section-head">
+        <span className="section-no">{no}</span>
+        <h2 className="section-title">{title}</h2>
+      </header>
       {children}
     </section>
   );
 }
 
 function Cover({ results, a, meta }) {
+  const full = results.scan_mode !== 'passive';
   return (
     <div className="cover">
       <div className="cover-top">
-        <img className="cover-logo" src={logo} alt="X-DMAIC" />
-        <div className="confidential">TÀI LIỆU MẬT</div>
+        <img className="cover-logo" src={logoWhite} alt="X-DMAIC" />
+        <span className="cover-flag">Tài liệu mật</span>
       </div>
       <div className="cover-main">
-        <div className="eyebrow">Báo cáo đánh giá bảo mật website</div>
+        <div className="cover-eyebrow">Báo cáo đánh giá bảo mật website</div>
         <h1 className="cover-domain">{results.domain}</h1>
-        {meta.client && <div className="cover-client">Khách hàng: <strong>{meta.client}</strong></div>}
-        <div className="cover-grade">
-          <GradeBadge g={a.overallGrade} />
+        {meta.client && <div className="cover-client">Chuẩn bị cho <strong>{meta.client}</strong></div>}
+        <div className="cover-verdict">
+          <div className={`cover-grade g-${a.overallGrade}`}>{a.overallGrade}</div>
           <div>
-            <div className="cover-grade-label">Xếp hạng bảo mật tổng thể</div>
-            <div className="cover-grade-text">{GRADE_TEXT[a.overallGrade]}</div>
+            <div className="cover-kicker">Xếp hạng bảo mật tổng thể</div>
+            <div className="cover-verdict-text">{GRADE_TEXT[a.overallGrade]}</div>
           </div>
         </div>
       </div>
-      <table className="cover-meta">
-        <tbody>
-          <tr><th>Mã báo cáo</th><td>{meta.id}</td><th>Ngày đánh giá</th><td>{fmtDate(meta.date)}</td></tr>
-          <tr><th>Phạm vi</th><td>{results.target}</td><th>Loại đánh giá</th><td>{results.scan_mode === 'passive' ? 'Thụ động (không xâm nhập)' : 'Toàn diện (có ủy quyền)'}</td></tr>
-          <tr><th>Thực hiện bởi</th><td>{meta.preparedBy || COMPANY.name}</td><th>Phiên bản</th><td>1.0</td></tr>
-        </tbody>
-      </table>
-      <div className="cover-foot">
-        Tài liệu chỉ dành cho {meta.client || 'chủ sở hữu website'}. Không chia sẻ cho bên thứ ba khi chưa có sự đồng ý.
+      <div>
+        <dl className="cover-meta">
+          <div><dt>Mã báo cáo</dt><dd>{meta.id}</dd></div>
+          <div><dt>Ngày đánh giá</dt><dd>{fmtDate(meta.date)}</dd></div>
+          <div><dt>Loại đánh giá</dt><dd>{full ? 'Toàn diện, có ủy quyền' : 'Thụ động, không xâm nhập'}</dd></div>
+          <div><dt>Phạm vi</dt><dd>{results.target}</dd></div>
+          <div><dt>Thực hiện bởi</dt><dd>{meta.preparedBy || COMPANY.name}</dd></div>
+          <div><dt>Phiên bản</dt><dd>1.0</dd></div>
+        </dl>
+        <p className="cover-note">
+          Tài liệu chỉ dành cho {meta.client || 'chủ sở hữu website'}. Không chia sẻ cho bên thứ ba khi chưa có sự đồng ý.
+        </p>
       </div>
     </div>
   );
 }
 
 function ExecutiveSummary({ a }) {
-  const top = a.groups.slice(0, 3);
+  const sevs = SEVERITY_ORDER.filter((s) => s !== 'info');
+  const counted = sevs.reduce((n, s) => n + a.counts[s], 0);
   return (
     <Section no="01" title="Tóm tắt điều hành" breakBefore={false}>
-      <div className="summary-grid">
-        <div className="summary-grade">
-          <GradeBadge g={a.overallGrade} />
-          <div className="summary-score">{a.overallScore}<span>/100</span></div>
-          <p>{GRADE_TEXT[a.overallGrade]}</p>
-          {a.capped && <p className="capped">Xếp hạng bị giới hạn ở mức {a.overallGrade} do còn lỗi mức {SEVERITY_VI[a.capped]}.</p>}
+      <div className="verdict">
+        <div>
+          <div className={`verdict-grade g-${a.overallGrade}`}>{a.overallGrade}</div>
+          <div className="verdict-score">{a.overallScore}<span> / 100 điểm</span></div>
+          <p className="verdict-text">{GRADE_TEXT[a.overallGrade]}</p>
+          {a.capped && <p className="verdict-cap">Xếp hạng bị giới hạn ở mức {a.overallGrade} vì còn lỗi mức {SEVERITY_VI[a.capped].toLowerCase()}.</p>}
         </div>
         <div>
-          <div className="sev-row">
-            {SEVERITY_ORDER.filter((s) => s !== 'info').map((s) => (
-              <div key={s} className={`sev-tile sev-tile-${s}`}>
-                <div className="sev-num">{a.counts[s]}</div>
-                <div className="sev-label">{SEVERITY_VI[s]}</div>
-              </div>
+          <div className="kicker">Phân bố {a.total} phát hiện theo mức độ</div>
+          <div className="dist">
+            {counted > 0 && sevs.filter((s) => a.counts[s]).map((s) => (
+              <span key={s} className={`d-${s}`} style={{ flexGrow: a.counts[s] }} />
             ))}
           </div>
+          <div className="legend">
+            {sevs.map((s) => <span key={s}><Severity s={s} /><span className="count">{a.counts[s]}</span></span>)}
+          </div>
+          <div className="kicker">Điểm theo lĩnh vực</div>
           <table className="areas">
             <tbody>
               {a.areas.map((ar) => (
                 <tr key={ar.id}>
                   <td className="area-name">{ar.name}</td>
-                  <td className="area-bar"><div className={`bar bar-${ar.grade}`} style={{ width: `${ar.score}%` }} /></td>
-                  <td className="area-grade"><GradeBadge g={ar.grade} size="sm" /></td>
+                  <td className="area-track"><div className="track"><i className={`b-${ar.grade}`} style={{ width: `${Math.max(ar.score, 2)}%` }} /></div></td>
+                  <td className={`area-grade g-${ar.grade}`}>{ar.grade}</td>
                 </tr>
               ))}
             </tbody>
@@ -101,47 +110,20 @@ function ExecutiveSummary({ a }) {
       </div>
 
       <h3 className="sub">Ba việc cần làm trước tiên</h3>
-      {top.length === 0 ? (
+      {a.groups.length === 0 ? (
         <p>Không phát hiện vấn đề bảo mật đáng kể trong phạm vi đánh giá.</p>
       ) : (
-        <ol className="top-actions">
-          {top.map((g) => (
-            <li key={g.ref}>
-              <div className="top-head"><SeverityBadge s={g.severity} /> <strong>{g.titleVi}</strong> <span className="ref">{g.ref}</span></div>
-              <div className="muted">{g.impact}</div>
-            </li>
-          ))}
-        </ol>
-      )}
-      {a.comparison && (
-        <div className="callout callout-progress">
-          <h3>Tiến độ so với lần đánh giá {a.comparison.date ? `ngày ${fmtDate(new Date(a.comparison.date))}` : 'trước'}</h3>
-          <div className="progress-cols">
-            <div>
-              <div className="progress-num ok">{a.comparison.fixed.length}</div>
-              <div>vấn đề đã khắc phục</div>
-              <ul>
-                {a.comparison.fixed.slice(0, 3).map((t) => <li key={t}>{t}</li>)}
-                {a.comparison.fixed.length > 3 && <li>… và {a.comparison.fixed.length - 3} mục khác</li>}
-              </ul>
-            </div>
-            <div>
-              <div className="progress-num warn">{a.comparison.added.length}</div>
-              <div>vấn đề mới phát sinh</div>
-              <ul>
-                {a.comparison.added.slice(0, 3).map((t) => <li key={t}>{t}</li>)}
-                {a.comparison.added.length > 3 && <li>… và {a.comparison.added.length - 3} mục khác</li>}
-              </ul>
-            </div>
-            {a.comparison.prevGrade && (
+        <div className="priorities">
+          {a.groups.slice(0, 3).map((g, i) => (
+            <div key={g.ref} className="priority">
+              <div className="priority-no">0{i + 1}</div>
               <div>
-                <div className="progress-grade">
-                  <GradeBadge g={a.comparison.prevGrade} size="sm" /> → <GradeBadge g={a.overallGrade} size="sm" />
-                </div>
-                <div>xếp hạng thay đổi</div>
+                <Severity s={g.severity} /> <span className="ref">{g.ref}</span>
+                <h4>{g.titleVi}</h4>
+                <p>{g.impact}</p>
               </div>
-            )}
-          </div>
+            </div>
+          ))}
         </div>
       )}
 
@@ -152,21 +134,54 @@ function ExecutiveSummary({ a }) {
 function ActionPlan({ a }) {
   return (
     <Section no="02" title="Kế hoạch hành động">
-      <p className="lead">Các vấn đề được sắp theo mức độ ưu tiên, kèm người phụ trách và thời gian ước tính để đội ngũ của bạn có thể triển khai ngay. Cột cuối dùng để theo dõi tiến độ.</p>
+      {a.comparison && (
+        <div className="progress">
+          <h4>Tiến độ so với lần đánh giá {a.comparison.date ? `ngày ${fmtDate(new Date(a.comparison.date))}` : 'trước'}</h4>
+          <div>
+            <div className="progress-num ok">{a.comparison.fixed.length}<small>đã khắc phục</small></div>
+            <ul>
+              {a.comparison.fixed.slice(0, 3).map((t) => <li key={t}>{t}</li>)}
+              {a.comparison.fixed.length > 3 && <li>và {a.comparison.fixed.length - 3} mục khác</li>}
+            </ul>
+          </div>
+          <div>
+            <div className="progress-num warn">{a.comparison.added.length}<small>phát sinh mới</small></div>
+            <ul>
+              {a.comparison.added.slice(0, 3).map((t) => <li key={t}>{t}</li>)}
+              {a.comparison.added.length > 3 && <li>và {a.comparison.added.length - 3} mục khác</li>}
+            </ul>
+          </div>
+          {a.comparison.prevGrade && (
+            <div>
+              <div className="progress-grades">
+                <span className={`g-${a.comparison.prevGrade}`}>{a.comparison.prevGrade}</span>
+                <span className="arrow">→</span>
+                <span className={`g-${a.overallGrade}`}>{a.overallGrade}</span>
+              </div>
+              <ul style={{ listStyle: 'none', padding: 0 }}><li>Xếp hạng thay đổi</li></ul>
+            </div>
+          )}
+        </div>
+      )}
+      <p className="lead">Các việc được sắp theo mức ưu tiên, kèm người phụ trách và thời gian ước tính để đội ngũ của bạn triển khai ngay. Cột cuối dùng để đánh dấu khi hoàn thành.</p>
       {a.plan.map((items, b) => items.length > 0 && (
         <div key={b} className="plan-block">
-          <h3 className={`plan-title plan-${b}`}>{PLAN_BUCKETS[b].title}<span>{PLAN_BUCKETS[b].note}</span></h3>
+          <div className="plan-head">
+            <span className={`plan-tag p${b + 1}`}>P{b + 1}</span>
+            <h3>{PLAN_BUCKETS[b].title}</h3>
+            <span className="muted">{PLAN_BUCKETS[b].note}</span>
+          </div>
           <table className="plan">
-            <thead><tr><th>Mã</th><th>Vấn đề</th><th>Phụ trách</th><th>Ước tính</th><th>Thời hạn</th><th>Xong</th></tr></thead>
+            <thead><tr><th style={{ width: '9%' }}>Mã</th><th>Vấn đề</th><th style={{ width: '20%' }}>Phụ trách</th><th style={{ width: '11%' }}>Ước tính</th><th style={{ width: '15%' }}>Thời hạn</th><th style={{ width: '6%' }}>Xong</th></tr></thead>
             <tbody>
               {items.map((g) => (
                 <tr key={g.ref}>
-                  <td className="ref">{g.ref}</td>
-                  <td><SeverityBadge s={g.severity} /> {g.titleVi}{g.evidences.length > 1 ? ` (${g.evidences.length} vị trí)` : ''}</td>
+                  <td><span className="ref">{g.ref}</span></td>
+                  <td className="issue"><Severity s={g.severity} />{g.titleVi}{g.evidences.length > 1 ? ` (${g.evidences.length} vị trí)` : ''}</td>
                   <td>{g.owner}</td>
-                  <td className="nowrap">{g.effort}</td>
+                  <td>{g.effort}</td>
                   <td>{g.deadline}</td>
-                  <td className="check">☐</td>
+                  <td><span className="box" /></td>
                 </tr>
               ))}
             </tbody>
@@ -181,34 +196,29 @@ function Findings({ a }) {
   return (
     <Section no="03" title="Chi tiết phát hiện">
       {a.groups.map((g) => (
-        <article key={g.ref} className={`finding finding-${g.severity}`}>
-          <header>
+        <article key={g.ref} className="finding">
+          <aside className="finding-aside">
             <span className="ref">{g.ref}</span>
-            <SeverityBadge s={g.severity} />
+            <Severity s={g.severity} />
+            <dl>
+              <dt>Phụ trách</dt><dd>{g.owner}</dd>
+              <dt>Ước tính</dt><dd>{g.effort}</dd>
+              <dt>Thời hạn</dt><dd>{g.deadline}</dd>
+              {g.cwe_id && <><dt>Tham chiếu</dt><dd>{g.cwe_id}{g.cvss_score > 0 ? ` · CVSS ${g.cvss_score}` : ''}</dd></>}
+            </dl>
+          </aside>
+          <div className="finding-main">
             <h3>{g.titleVi}</h3>
-          </header>
-          <div className="finding-body">
-            <div className="kv"><div className="k">Ảnh hưởng</div><div className="v">{g.impact}</div></div>
-            <div className="kv">
-              <div className="k">Cách khắc phục</div>
-              <div className="v"><ol>{g.fix.map((s, i) => <li key={i}>{s}</li>)}</ol></div>
-            </div>
+            <p>{g.impact}</p>
+            <h4>Cách khắc phục</h4>
+            <ol>{g.fix.map((s, i) => <li key={i}>{s}</li>)}</ol>
             {g.evidences.length > 0 && (
-              <div className="kv">
-                <div className="k">Bằng chứng</div>
-                <div className="v">
-                  {g.evidences.slice(0, 5).map((e, i) => <code key={i} className="evidence">{String(e).slice(0, 240)}</code>)}
-                  {g.evidences.length > 5 && <div className="muted">… và {g.evidences.length - 5} vị trí khác.</div>}
-                </div>
-              </div>
+              <>
+                <h4>Bằng chứng</h4>
+                {g.evidences.slice(0, 5).map((e, i) => <code key={i} className="evidence">{String(e).slice(0, 240)}</code>)}
+                {g.evidences.length > 5 && <p className="muted">Và {g.evidences.length - 5} vị trí khác.</p>}
+              </>
             )}
-            <div className="finding-meta">
-              <span><b>Phụ trách:</b> {g.owner}</span>
-              <span><b>Ước tính:</b> {g.effort}</span>
-              <span><b>Thời hạn:</b> {g.deadline}</span>
-              {g.cwe_id && <span><b>Tham chiếu:</b> {g.cwe_id}</span>}
-              {g.cvss_score > 0 && <span><b>CVSS:</b> {g.cvss_score}</span>}
-            </div>
             {g.localized && g.rawTitles[0] !== g.titleVi && (
               <div className="tech-note">Tên kỹ thuật: {[...new Set(g.rawTitles)].slice(0, 3).join(' · ')}</div>
             )}
@@ -230,35 +240,44 @@ function TechnicalProfile({ results }) {
     <Section no="04" title="Hồ sơ kỹ thuật">
       <div className="two-col">
         <div>
-          <h3 className="sub">Mã hoá kết nối (TLS)</h3>
-          <table className="kvtable"><tbody>
+          <h3 className="sub" style={{ marginTop: 0 }}>Mã hoá kết nối (TLS)</h3>
+          <table className="kv"><tbody>
             <tr><th>Chứng chỉ hợp lệ</th><td>{ssl.certificate_valid ? 'Có' : 'Không'}</td></tr>
-            <tr><th>Giao thức</th><td>{ssl.protocol_version || '—'}</td></tr>
-            <tr><th>Bộ mã hoá</th><td className="mono">{ssl.cipher_suite || '—'}</td></tr>
-            <tr><th>Hết hạn</th><td>{ssl.not_after || '—'}{ssl.days_remaining ? ` (còn ${ssl.days_remaining} ngày)` : ''}</td></tr>
+            <tr><th>Giao thức</th><td>{ssl.protocol_version || 'Không xác định'}</td></tr>
+            <tr><th>Bộ mã hoá</th><td className="mono">{ssl.cipher_suite || 'Không xác định'}</td></tr>
+            <tr><th>Hết hạn</th><td>{ssl.not_after || 'Không xác định'}{ssl.days_remaining ? ` (còn ${ssl.days_remaining} ngày)` : ''}</td></tr>
           </tbody></table>
         </div>
         <div>
-          <h3 className="sub">Công nghệ nhận diện</h3>
+          <h3 className="sub" style={{ marginTop: 0 }}>Công nghệ nhận diện</h3>
           <p>{tech.length ? tech.join(' · ') : 'Không nhận diện được.'}</p>
-          <h3 className="sub">Cookie ({cookies.length})</h3>
-          <table className="mini"><thead><tr><th>Tên</th><th>Secure</th><th>HttpOnly</th><th>SameSite</th></tr></thead><tbody>
-            {cookies.slice(0, 8).map((c, i) => (
-              <tr key={i}><td className="mono">{String(c.raw || '').split('=')[0].slice(0, 28)}</td><td>{c.has_secure ? '✓' : '✗'}</td><td>{c.has_httponly ? '✓' : '✗'}</td><td>{c.samesite_value || (c.has_samesite ? '✓' : '✗')}</td></tr>
-            ))}
-          </tbody></table>
+          {cookies.length > 0 && (
+            <>
+              <h3 className="sub">Cookie</h3>
+              <table className="mini"><thead><tr><th>Tên</th><th>Secure</th><th>HttpOnly</th><th>SameSite</th></tr></thead><tbody>
+                {cookies.slice(0, 8).map((c, i) => (
+                  <tr key={i}>
+                    <td className="mono">{String(c.raw || '').split('=')[0].slice(0, 28)}</td>
+                    <td className={c.has_secure ? 'yes' : 'no'}>{c.has_secure ? 'Có' : 'Không'}</td>
+                    <td className={c.has_httponly ? 'yes' : 'no'}>{c.has_httponly ? 'Có' : 'Không'}</td>
+                    <td className={c.has_samesite ? 'yes' : 'no'}>{c.samesite_value || (c.has_samesite ? 'Có' : 'Không')}</td>
+                  </tr>
+                ))}
+              </tbody></table>
+            </>
+          )}
         </div>
       </div>
-      <h3 className="sub">Header bảo mật ({h.header_score || 0}/{h.max_score || 0})</h3>
-      <table className="mini"><thead><tr><th>Header</th><th>Trạng thái</th></tr></thead><tbody>
-        {Object.keys(h.headers_present || {}).map((k) => <tr key={k}><td className="mono">{k}</td><td className="ok">Có</td></tr>)}
-        {(h.headers_missing || []).map((k) => <tr key={k}><td className="mono">{k}</td><td className="bad">Thiếu</td></tr>)}
+      <h3 className="sub">Header bảo mật: {h.header_score || 0} / {h.max_score || 0} đạt</h3>
+      <table className="mini"><thead><tr><th>Header</th><th style={{ width: '20%' }}>Trạng thái</th></tr></thead><tbody>
+        {Object.keys(h.headers_present || {}).map((k) => <tr key={k}><td className="mono">{k}</td><td className="yes">Đã cấu hình</td></tr>)}
+        {(h.headers_missing || []).map((k) => <tr key={k}><td className="mono">{k}</td><td className="no">Thiếu</td></tr>)}
       </tbody></table>
       {roadmap.length > 0 && (
         <>
-          <h3 className="sub">Đánh giá WordPress — hạng mục cần cải thiện</h3>
-          <table className="mini"><thead><tr><th>Ưu tiên</th><th>Hạng mục</th><th>Khuyến nghị</th></tr></thead><tbody>
-            {roadmap.map((r, i) => <tr key={i}><td><SeverityBadge s={String(r.priority).toLowerCase()} /></td><td>{r.title}</td><td>{r.remediation}</td></tr>)}
+          <h3 className="sub">WordPress: hạng mục cần cải thiện</h3>
+          <table className="mini"><thead><tr><th style={{ width: '18%' }}>Ưu tiên</th><th style={{ width: '32%' }}>Hạng mục</th><th>Khuyến nghị</th></tr></thead><tbody>
+            {roadmap.map((r, i) => <tr key={i}><td><Severity s={String(r.priority).toLowerCase()} /></td><td>{r.title}</td><td>{r.remediation}</td></tr>)}
           </tbody></table>
         </>
       )}
@@ -269,46 +288,56 @@ function TechnicalProfile({ results }) {
 function Scope({ results, meta }) {
   const full = results.scan_mode !== 'passive';
   return (
-    <Section no="05" title="Phạm vi, phương pháp & ủy quyền">
-      <table className="kvtable"><tbody>
+    <Section no="05" title="Phạm vi, phương pháp và ủy quyền">
+      <table className="kv"><tbody>
         <tr><th>Mục tiêu</th><td>{results.target}</td></tr>
         <tr><th>Thời điểm</th><td>{meta.date.toLocaleString('vi-VN')}</td></tr>
-        <tr><th>Ủy quyền</th><td>{meta.authorization || 'Theo yêu cầu kiểm tra của chủ sở hữu website.'}</td></tr>
-        <tr><th>Loại đánh giá</th><td>{full ? 'Toàn diện: thụ động + kiểm thử chủ động có kiểm soát' : 'Thụ động: chỉ phân tích thông tin công khai'}</td></tr>
+        <tr><th>Căn cứ ủy quyền</th><td>{meta.authorization || 'Theo yêu cầu kiểm tra của chủ sở hữu website.'}</td></tr>
+        <tr><th>Loại đánh giá</th><td>{full ? 'Toàn diện: phân tích thụ động và kiểm thử chủ động có kiểm soát' : 'Thụ động: chỉ phân tích thông tin công khai'}</td></tr>
       </tbody></table>
       <h3 className="sub">Hạng mục đã kiểm tra</h3>
       <ul className="checklist">
         <li>Chứng chỉ SSL/TLS, giao thức và bộ mã hoá</li>
-        <li>Header bảo mật trình duyệt (HSTS, CSP, X-Frame-Options…)</li>
+        <li>Header bảo mật trình duyệt (HSTS, CSP, X-Frame-Options)</li>
         <li>Thuộc tính bảo mật của cookie và phiên đăng nhập</li>
-        <li>Lộ thông tin máy chủ, công nghệ, khoá API trong mã JavaScript</li>
+        <li>Lộ thông tin máy chủ, công nghệ, khoá API trong JavaScript</li>
         {full && <li>Kiểm thử SQL Injection và Cross-Site Scripting có kiểm soát</li>}
-        {full && <li>Dò tệp/đường dẫn nhạy cảm, cổng dịch vụ, phương thức HTTP</li>}
-        {full && <li>Đánh giá cấu hình bảo mật WordPress (nếu có)</li>}
+        {full && <li>Tệp và đường dẫn nhạy cảm, cổng dịch vụ, phương thức HTTP</li>}
+        {full && <li>Cấu hình bảo mật WordPress (nếu có)</li>}
       </ul>
       <h3 className="sub">Cách xếp hạng</h3>
-      <p>Mỗi lĩnh vực bắt đầu từ 100 điểm và bị trừ theo mức độ phát hiện (Nghiêm trọng −40, Cao −20, Trung bình −8, Thấp −3). Xếp hạng tổng thể không vượt quá D nếu có lỗi Nghiêm trọng và không vượt quá C nếu có lỗi Cao. A ≥ 90 · B ≥ 80 · C ≥ 65 · D ≥ 50 · F &lt; 50.</p>
+      <p>Mỗi lĩnh vực bắt đầu từ 100 điểm và bị trừ theo mức độ phát hiện: nghiêm trọng 40, cao 20, trung bình 8, thấp 3. Xếp hạng tổng thể không vượt quá D khi còn lỗi nghiêm trọng và không vượt quá C khi còn lỗi cao. Ngưỡng: A từ 90, B từ 80, C từ 65, D từ 50, F dưới 50.</p>
       <h3 className="sub">Giới hạn</h3>
-      <p className="muted">Đánh giá tự động kết hợp rà soát chuyên gia tại một thời điểm, không thay thế kiểm thử xâm nhập thủ công toàn diện hay đánh giá quy trình nội bộ. Kết quả có thể thay đổi khi website được cập nhật. Các ánh xạ ISO 27001/SOC 2 (nếu có) chỉ mang tính tham khảo, không phải chứng nhận tuân thủ.</p>
+      <p className="muted">Đánh giá tự động kết hợp rà soát chuyên gia tại một thời điểm, không thay thế kiểm thử xâm nhập thủ công toàn diện hay đánh giá quy trình nội bộ. Kết quả có thể thay đổi khi website được cập nhật. Các ánh xạ ISO 27001 và SOC 2 (nếu có) chỉ mang tính tham khảo, không phải chứng nhận tuân thủ.</p>
     </Section>
   );
 }
 
-function Contact() {
+function Closing() {
+  const services = [
+    ['Khắc phục trọn gói', 'Đội ngũ X-DMAIC xử lý toàn bộ kế hoạch hành động và nghiệm thu bằng một lần đánh giá lại.'],
+    ['Giám sát định kỳ', 'Đánh giá hằng tháng, theo dõi tiến độ và cảnh báo sớm khi phát sinh rủi ro mới.'],
+    ['Tư vấn chuyên sâu', 'Kiểm thử xâm nhập thủ công, tăng cường bảo mật WordPress, chuẩn bị đánh giá tuân thủ.'],
+  ];
   return (
-    <section className="page-break contact">
-      <img className="contact-logo" src={logo} alt="X-DMAIC" />
-      <h2>Đồng hành cùng bạn sau báo cáo</h2>
-      <div className="services">
-        <div><h3>Khắc phục trọn gói</h3><p>Đội ngũ X-DMAIC xử lý toàn bộ kế hoạch hành động và nghiệm thu bằng một lần đánh giá lại.</p></div>
-        <div><h3>Giám sát định kỳ</h3><p>Đánh giá hằng tháng, theo dõi tiến độ và cảnh báo sớm khi phát sinh rủi ro mới.</p></div>
-        <div><h3>Tư vấn chuyên sâu</h3><p>Kiểm thử xâm nhập thủ công, tăng cường bảo mật WordPress, chuẩn bị đánh giá tuân thủ.</p></div>
+    <section className="closing">
+      <img className="closing-logo" src={logoWhite} alt="X-DMAIC" />
+      <div className="closing-body">
+        <div>
+          <h2>Đồng hành cùng bạn sau báo cáo</h2>
+          <p className="closing-lead">Một báo cáo chỉ có giá trị khi các vấn đề được khắc phục. X-DMAIC sẵn sàng hỗ trợ ở mọi bước.</p>
+        </div>
+        <ol className="services">
+          {services.map(([t, d], i) => (
+            <li key={t}><span className="n">0{i + 1}</span><div><h3>{t}</h3><p>{d}</p></div></li>
+          ))}
+        </ol>
       </div>
-      <div className="contact-box">
-        <div><b>Website</b> {COMPANY.website}</div>
-        <div><b>Email</b> {COMPANY.email}</div>
-        <div><b>Hotline</b> {COMPANY.phones.join(' · ')}</div>
-      </div>
+      <dl className="closing-contact">
+        <div><dt>Website</dt><dd>{COMPANY.website}</dd></div>
+        <div><dt>Email</dt><dd>{COMPANY.email}</dd></div>
+        <div><dt>Hotline</dt><dd>{COMPANY.phones.join('  ·  ')}</dd></div>
+      </dl>
     </section>
   );
 }
@@ -323,18 +352,20 @@ export function buildReportHtml(results, meta, previous) {
       <Findings a={a} />
       <TechnicalProfile results={results} />
       <Scope results={results} meta={meta} />
-      <Contact />
+      <Closing />
     </main>
   );
   // Domain comes from scan data: restrict it before using it in a CSS string or file name
   const safeDomain = String(results.domain || 'website').toLowerCase().replace(/[^a-z0-9.-]/g, '');
   const title = `Bao-cao-bao-mat-${safeDomain}-${meta.id}`;
+  const footer = '"Be Vietnam Pro", -apple-system, Arial, sans-serif';
   const pageCss = `
 @page {
-  @bottom-left { font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; content: "X-DMAIC  ·  Báo cáo bảo mật ${safeDomain}  ·  Tài liệu mật"; font-size: 7.5pt; color: #868e96; }
-  @bottom-right { font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif; content: "Trang " counter(page) " / " counter(pages); font-size: 7.5pt; color: #868e96; }
+  @bottom-left { font-family: ${footer}; content: "X-DMAIC  ·  Báo cáo bảo mật ${safeDomain}  ·  Tài liệu mật"; font-size: 7pt; color: oklch(0.62 0.015 262); }
+  @bottom-right { font-family: ${footer}; content: counter(page) " / " counter(pages); font-size: 7pt; color: oklch(0.62 0.015 262); }
 }
-@page :first { @bottom-left { content: none; } @bottom-right { content: none; } }`;
+@page cover { @bottom-left { content: none; } @bottom-right { content: none; } }
+@page closing { @bottom-left { content: none; } @bottom-right { content: none; } }`;
   const html = `<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>${title}</title><style>${REPORT_CSS}${pageCss}</style></head><body>${body}</body></html>`;
   return { html, analysis: a, title };
 }

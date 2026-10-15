@@ -29,11 +29,11 @@ export function gradeOf(score, worst) {
 }
 
 export const GRADE_TEXT = {
-  A: 'Tốt — website được cấu hình bảo mật vững vàng.',
-  B: 'Khá — còn một số điểm cần củng cố.',
-  C: 'Trung bình — tồn tại rủi ro cần xử lý trong thời gian ngắn.',
-  D: 'Yếu — có rủi ro đáng kể, cần ưu tiên khắc phục.',
-  F: 'Nguy cơ cao — cần hành động ngay để tránh sự cố.',
+  A: 'Tốt: website được cấu hình bảo mật vững vàng.',
+  B: 'Khá: còn một số điểm cần củng cố.',
+  C: 'Trung bình: tồn tại rủi ro cần xử lý trong thời gian ngắn.',
+  D: 'Yếu: có rủi ro đáng kể, cần ưu tiên khắc phục.',
+  F: 'Nguy cơ cao: cần hành động ngay để tránh sự cố.',
 };
 
 const worstOf = (items) => SEVERITY_ORDER.find((s) => items.some((f) => f.severity === s)) || null;
@@ -43,14 +43,16 @@ const scoreOf = (items) => Math.max(0, 100 - Math.min(100, items.reduce((sum, f)
 export function analyze(results, previous) {
   const security = (results.findings || []).filter((f) => f.category !== 'SEO').map(enrichFinding);
 
-  // Group identical issues (e.g. several cookies missing HttpOnly) into one actionable item
+  // One actionable item per issue (e.g. several cookies missing HttpOnly, or two XSS signals),
+  // rated at its most severe occurrence
   const groups = [];
   for (const f of security) {
-    const key = `${f.titleVi}|${f.severity}`;
-    let g = groups.find((x) => x.key === key);
+    let g = groups.find((x) => x.titleVi === f.titleVi);
     if (!g) {
-      g = { key, ...f, evidences: [], rawTitles: [] };
+      g = { ...f, evidences: [], rawTitles: [] };
       groups.push(g);
+    } else if (SEVERITY_ORDER.indexOf(f.severity) < SEVERITY_ORDER.indexOf(g.severity)) {
+      Object.assign(g, { severity: f.severity, bucket: f.bucket, deadline: f.deadline, cwe_id: f.cwe_id || g.cwe_id, cvss_score: Math.max(f.cvss_score || 0, g.cvss_score || 0) });
     }
     if (f.evidence) g.evidences.push(f.evidence);
     g.rawTitles.push(f.title);

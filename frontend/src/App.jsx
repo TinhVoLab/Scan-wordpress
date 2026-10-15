@@ -70,7 +70,7 @@ function LeadTeaser({ results }) {
       <div className="stat-card">
         <span className="stat-title">Báo cáo đầy đủ</span>
         <div style={{ fontSize: '12px', color: '#888', marginBottom: '8px' }}>
-          Chi tiết từng lỗi, mức độ ảnh hưởng và hướng dẫn khắc phục — chuyên gia X-DMAIC gửi bạn miễn phí.
+          Chi tiết từng lỗi, mức độ ảnh hưởng và hướng dẫn khắc phục, do chuyên gia X-DMAIC gửi bạn miễn phí.
         </div>
         <a className="action-btn" href={buildLeadUrl(results)} target="_blank" rel="noopener noreferrer">
           NHẬN BÁO CÁO & TƯ VẤN MIỄN PHÍ
@@ -376,7 +376,7 @@ function App() {
             </label>
             <label>
               Người thực hiện
-              <input value={exportForm.preparedBy} placeholder="Nguyễn Văn A — X-DMAIC"
+              <input value={exportForm.preparedBy} placeholder="Nguyễn Văn A, X-DMAIC"
                 onChange={(e) => setExportForm({ ...exportForm, preparedBy: e.target.value })} />
             </label>
             <div className="modal-actions">

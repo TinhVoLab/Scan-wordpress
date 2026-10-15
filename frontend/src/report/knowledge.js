@@ -44,7 +44,7 @@ export const FINDINGS_KB = [
   {
     match: /SSL (Connection Timeout|Scan Incomplete)|SSL\/TLS Connection Error/i,
     title: 'Không kiểm tra được kết nối mã hoá (HTTPS)',
-    impact: 'Kết nối HTTPS không ổn định hoặc bị chặn — khách truy cập có thể gặp lỗi khi vào website.',
+    impact: 'Kết nối HTTPS không ổn định hoặc bị chặn, khách truy cập có thể gặp lỗi khi vào website.',
     fix: ['Kiểm tra cổng 443 và tường lửa máy chủ.', 'Kiểm tra cấu hình chứng chỉ và chuỗi chứng chỉ trung gian.'],
     effort: '30–60 phút', owner: OWNER.hosting,
   },
@@ -60,7 +60,7 @@ export const FINDINGS_KB = [
   {
     match: /Missing Content Security Policy|CSP Contains Unsafe|CSP Uses Wildcard/i,
     title: 'Chưa có (hoặc cấu hình lỏng) chính sách nội dung CSP',
-    impact: 'CSP là lớp phòng thủ chính chống chèn mã độc (XSS) — loại tấn công dùng để đánh cắp tài khoản, chèn quảng cáo cờ bạc hoặc chuyển hướng khách sang trang lừa đảo.',
+    impact: 'CSP là lớp phòng thủ chính chống chèn mã độc (XSS), loại tấn công dùng để đánh cắp tài khoản, chèn quảng cáo cờ bạc hoặc chuyển hướng khách sang trang lừa đảo.',
     fix: ['Bắt đầu với chế độ theo dõi: Content-Security-Policy-Report-Only để không làm hỏng website.', 'Liệt kê các nguồn script/style hợp lệ (Google Analytics, Facebook Pixel…), loại bỏ \'unsafe-inline\' và ký tự *.', 'Chuyển sang chế độ chặn khi không còn cảnh báo.'],
     effort: '2–8 giờ', owner: OWNER.dev,
   },
@@ -126,7 +126,7 @@ export const FINDINGS_KB = [
   {
     match: /Login Page Lacks Brute-Force/i,
     title: 'Trang đăng nhập không chống dò mật khẩu',
-    impact: 'Bot có thể thử hàng nghìn mật khẩu mỗi giờ để chiếm quyền quản trị — nguyên nhân hàng đầu khiến website WordPress bị hack.',
+    impact: 'Bot có thể thử hàng nghìn mật khẩu mỗi giờ để chiếm quyền quản trị. Đây là nguyên nhân hàng đầu khiến website WordPress bị hack.',
     fix: ['Cài giới hạn đăng nhập (Limit Login Attempts / Wordfence).', 'Bật xác thực 2 lớp cho tài khoản quản trị.', 'Đổi đường dẫn đăng nhập mặc định hoặc chặn theo IP.'],
     effort: '30 phút', owner: OWNER.wp,
   },
@@ -135,7 +135,7 @@ export const FINDINGS_KB = [
   {
     match: /wp-config\.php Exposed|Backup config file exposed/i,
     title: 'Lộ tệp cấu hình chứa mật khẩu cơ sở dữ liệu',
-    impact: 'Đây là lỗi nghiêm trọng nhất: bất kỳ ai cũng tải được mật khẩu database và khoá bí mật — có thể chiếm toàn bộ website và dữ liệu khách hàng.',
+    impact: 'Đây là lỗi nghiêm trọng nhất: bất kỳ ai cũng tải được mật khẩu database và khoá bí mật, từ đó có thể chiếm toàn bộ website và dữ liệu khách hàng.',
     fix: ['Xoá ngay các tệp sao lưu (.bak, .old, ~) khỏi thư mục web.', 'Đổi mật khẩu database và các khoá bí mật (salts) trong wp-config.php.', 'Kiểm tra nhật ký truy cập xem tệp đã bị tải về chưa.'],
     effort: '1 giờ', owner: OWNER.hosting,
   },
@@ -199,7 +199,7 @@ export const FINDINGS_KB = [
   // --- Injection ---
   {
     match: /SQL Injection Detected|Blind SQLi/i,
-    title: 'Lỗ hổng SQL Injection — có thể truy cập trái phép cơ sở dữ liệu',
+    title: 'Lỗ hổng SQL Injection cho phép truy cập trái phép cơ sở dữ liệu',
     impact: 'Kẻ tấn công có thể đọc, sửa hoặc xoá toàn bộ dữ liệu (thông tin khách hàng, đơn hàng, tài khoản quản trị). Đây là sự cố phải thông báo theo Nghị định 13/2023 nếu dữ liệu cá nhân bị lộ.',
     fix: ['Sửa mã nguồn dùng truy vấn tham số hoá (prepared statements) cho tham số bị ảnh hưởng.', 'Tạm thời bật WAF (Cloudflare/Wordfence) để chặn khai thác trong khi sửa.', 'Rà soát nhật ký để xác định đã bị khai thác hay chưa.'],
     effort: '2–8 giờ', owner: OWNER.dev,
@@ -214,7 +214,7 @@ export const FINDINGS_KB = [
   {
     match: /Potentially Malicious Pattern/i,
     title: 'Phát hiện đoạn mã đáng ngờ trên trang',
-    impact: 'Có thể là dấu hiệu website đã bị chèn mã độc (chuyển hướng, đào tiền ảo, SEO spam) — ảnh hưởng uy tín và có thể bị Google gắn cảnh báo.',
+    impact: 'Có thể là dấu hiệu website đã bị chèn mã độc (chuyển hướng, đào tiền ảo, SEO spam), ảnh hưởng uy tín và có thể bị Google gắn cảnh báo.',
     fix: ['Kiểm tra nguồn gốc đoạn mã (theme, plugin, chỉnh sửa thủ công).', 'Nếu không rõ nguồn gốc: quét mã độc toàn bộ website, đổi mật khẩu quản trị/FTP/database.'],
     effort: '1–4 giờ', owner: OWNER.dev,
   },
@@ -223,7 +223,7 @@ export const FINDINGS_KB = [
   {
     match: /WordPress User Enumeration|REST API User Leak/i,
     title: 'Lộ danh sách tên đăng nhập quản trị WordPress',
-    impact: 'Biết tên đăng nhập, bot chỉ còn phải đoán mật khẩu — tăng mạnh nguy cơ bị chiếm quyền quản trị.',
+    impact: 'Biết tên đăng nhập, bot chỉ còn phải đoán mật khẩu, làm tăng mạnh nguy cơ bị chiếm quyền quản trị.',
     fix: ['Chặn /?author= và endpoint /wp-json/wp/v2/users cho khách chưa đăng nhập (Wordfence/iThemes Security).', 'Dùng tên hiển thị khác tên đăng nhập.'],
     effort: '20 phút', owner: OWNER.wp,
   },
@@ -270,9 +270,9 @@ const SEVERITY_PLAN = {
 };
 
 export const PLAN_BUCKETS = [
-  { title: 'Ưu tiên 1 — Xử lý ngay', note: 'Rủi ro bị khai thác hoặc gây gián đoạn kinh doanh.' },
-  { title: 'Ưu tiên 2 — Trong 30 ngày', note: 'Củng cố lớp phòng thủ, giảm bề mặt tấn công.' },
-  { title: 'Ưu tiên 3 — Cải thiện liên tục', note: 'Thực hành tốt, nâng chuẩn bảo mật tổng thể.' },
+  { title: 'Xử lý ngay', note: 'Rủi ro bị khai thác hoặc gây gián đoạn kinh doanh.' },
+  { title: 'Trong 30 ngày', note: 'Củng cố lớp phòng thủ, giảm bề mặt tấn công.' },
+  { title: 'Cải thiện liên tục', note: 'Thực hành tốt, nâng chuẩn bảo mật tổng thể.' },
 ];
 
 export function enrichFinding(f) {
@@ -286,7 +286,7 @@ export function enrichFinding(f) {
     titleVi: rule?.title || cat.title || f.title,
     impact: rule?.impact || f.description,
     fix: rule?.fix || (f.remediation ? [f.remediation] : []),
-    effort: rule?.effort || '—',
+    effort: rule?.effort || 'Cần đánh giá',
     owner: rule?.owner || cat.owner || OWNER.dev,
     deadline: plan.label,
     bucket: plan.bucket,
