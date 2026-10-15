@@ -9,6 +9,7 @@ import time
 from collections import defaultdict, deque
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from typing import Optional
 
@@ -180,9 +181,46 @@ class ScanRequest(BaseModel):
     url: str
     token: Optional[str] = None
 
-@app.get("/")
-async def root():
-    return {"message": "WebSec Auditor API is running", "status": "online"}
+# Single-host deployment (scan.x-dmaic.com): the container also serves the built web UI.
+STATIC_DIR = os.getenv("STATIC_DIR", "")
+SERVE_WEB = bool(STATIC_DIR) and os.path.isdir(STATIC_DIR)
+
+_ws_sources = " ".join("wss://" + o[len("https://"):] for o in sorted(ALLOWED_ORIGINS) if o.startswith("https://"))
+SECURITY_HEADERS = {
+    # Allows the Firebase Auth popup, reCAPTCHA (App Check) and same-origin WebSocket
+    "Content-Security-Policy": (
+        "default-src 'self'; "
+        "script-src 'self' https://apis.google.com https://www.google.com https://www.gstatic.com; "
+        "style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; "
+        f"connect-src 'self' {_ws_sources} https://identitytoolkit.googleapis.com "
+        "https://securetoken.googleapis.com https://www.googleapis.com https://content-firebaseappcheck.googleapis.com; "
+        f"frame-src https://{FIREBASE_PROJECT_ID}.firebaseapp.com https://accounts.google.com https://www.google.com; "
+        "object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    ),
+    "Strict-Transport-Security": "max-age=31536000; includeSubDomains",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=()",
+    "Cross-Origin-Opener-Policy": "same-origin-allow-popups",
+}
+
+@app.middleware("http")
+async def security_headers(request, call_next):
+    response = await call_next(request)
+    for key, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(key, value)
+    return response
+
+@app.get("/healthz")
+async def healthz():
+    return {"status": "online"}
+
+if not SERVE_WEB:
+    # API-only mode (desktop app, local dev): Electron polls "/" for readiness
+    @app.get("/")
+    async def root():
+        return {"message": "WebSec Auditor API is running", "status": "online"}
 
 @app.websocket("/ws/scan")
 async def websocket_endpoint(websocket: WebSocket):
@@ -328,6 +366,10 @@ async def websocket_endpoint(websocket: WebSocket):
             auditor_task.cancel()
         if slot_owned:
             _scan_slots.release()
+
+# Mounted last so /ws/scan and /healthz take precedence over the catch-all static route
+if SERVE_WEB:
+    app.mount("/", StaticFiles(directory=STATIC_DIR, html=True), name="web")
 
 if __name__ == "__main__":
     import uvicorn
