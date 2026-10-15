@@ -2,6 +2,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import logoWhite from '../assets/xdmaic-logo-white.webp?inline';
 import { analyze, GRADE_TEXT, SEVERITY_ORDER, SEVERITY_VI } from './analyze';
+import { BrandMark, QrCode } from './brand';
 import { PLAN_BUCKETS } from './knowledge';
 import { REPORT_CSS } from './reportStyles';
 
@@ -35,10 +36,14 @@ function Section({ no, title, children, breakBefore = true }) {
   );
 }
 
+const COUNT_LABELS = [['critical', 'nghiêm trọng'], ['high', 'cao'], ['medium', 'trung bình'], ['low', 'thấp']];
+
 function Cover({ results, a, meta }) {
   const full = results.scan_mode !== 'passive';
+  const counts = COUNT_LABELS.filter(([s]) => a.counts[s]).map(([s, label]) => `${a.counts[s]} ${label}`).join('  ·  ');
   return (
     <div className="cover">
+      <BrandMark className="cover-mark" />
       <div className="cover-top">
         <img className="cover-logo" src={logoWhite} alt="X-DMAIC" />
         <span className="cover-flag">Tài liệu mật</span>
@@ -46,16 +51,22 @@ function Cover({ results, a, meta }) {
       <div className="cover-main">
         <div className="cover-eyebrow">Báo cáo đánh giá bảo mật website</div>
         <h1 className="cover-domain">{results.domain}</h1>
-        {meta.client && <div className="cover-client">Chuẩn bị cho <strong>{meta.client}</strong></div>}
+        {(meta.client || meta.clientLogo) && (
+          <div className="cover-client-row">
+            {meta.clientLogo && <span className="cover-client-logo"><img src={meta.clientLogo} alt="" /></span>}
+            {meta.client && <div className="cover-client">Chuẩn bị cho <strong>{meta.client}</strong></div>}
+          </div>
+        )}
+      </div>
+      <div className="cover-bottom">
         <div className="cover-verdict">
           <div className={`cover-grade g-${a.overallGrade}`}>{a.overallGrade}</div>
           <div>
-            <div className="cover-kicker">Xếp hạng bảo mật tổng thể</div>
+            <div className="cover-kicker">Xếp hạng bảo mật tổng thể  ·  {a.overallScore} / 100</div>
             <div className="cover-verdict-text">{GRADE_TEXT[a.overallGrade]}</div>
+            <div className="cover-counts">{counts || 'Không phát hiện vấn đề đáng kể'}</div>
           </div>
         </div>
-      </div>
-      <div>
         <dl className="cover-meta">
           <div><dt>Mã báo cáo</dt><dd>{meta.id}</dd></div>
           <div><dt>Ngày đánh giá</dt><dd>{fmtDate(meta.date)}</dd></div>
@@ -313,7 +324,17 @@ function Scope({ results, meta }) {
   );
 }
 
-function Closing() {
+// Booking QR goes to the existing x-dmaic.com register form; ref=xdscan pre-fills the
+// website and tags the CRM lead with the report id (ASCII keeps the QR small).
+export const bookingUrl = (results, meta) => {
+  const url = new URL('https://x-dmaic.com/register/');
+  url.searchParams.set('ref', 'xdscan');
+  url.searchParams.set('website', results.target || '');
+  url.searchParams.set('ctx', `Booking review of report ${meta.id}`);
+  return url.toString();
+};
+
+function Closing({ results, meta }) {
   const services = [
     ['Khắc phục trọn gói', 'Đội ngũ X-DMAIC xử lý toàn bộ kế hoạch hành động và nghiệm thu bằng một lần đánh giá lại.'],
     ['Giám sát định kỳ', 'Đánh giá hằng tháng, theo dõi tiến độ và cảnh báo sớm khi phát sinh rủi ro mới.'],
@@ -321,11 +342,21 @@ function Closing() {
   ];
   return (
     <section className="closing">
+      <BrandMark className="closing-mark" mirrored />
       <img className="closing-logo" src={logoWhite} alt="X-DMAIC" />
       <div className="closing-body">
         <div>
-          <h2>Đồng hành cùng bạn sau báo cáo</h2>
-          <p className="closing-lead">Một báo cáo chỉ có giá trị khi các vấn đề được khắc phục. X-DMAIC sẵn sàng hỗ trợ ở mọi bước.</p>
+          <div className="cover-eyebrow">Bước tiếp theo</div>
+          <h2>Đặt lịch 30 phút trao đổi kết quả, miễn phí</h2>
+          <p className="closing-lead">Chuyên gia X-DMAIC cùng đội ngũ của bạn đi qua từng phát hiện và thống nhất lộ trình khắc phục phù hợp ngân sách.</p>
+          <div className="cta">
+            <QrCode className="qr" text={bookingUrl(results, meta)} />
+            <div>
+              <div className="cta-title">Quét mã để đặt lịch</div>
+              <div className="cta-sub">hoặc gọi {COMPANY.phones[0]}</div>
+              <div className="cta-ref">Mã báo cáo {meta.id}</div>
+            </div>
+          </div>
         </div>
         <ol className="services">
           {services.map(([t, d], i) => (
@@ -333,11 +364,18 @@ function Closing() {
           ))}
         </ol>
       </div>
-      <dl className="closing-contact">
-        <div><dt>Website</dt><dd>{COMPANY.website}</dd></div>
-        <div><dt>Email</dt><dd>{COMPANY.email}</dd></div>
-        <div><dt>Hotline</dt><dd>{COMPANY.phones.join('  ·  ')}</dd></div>
-      </dl>
+      <div className="closing-foot">
+        <div className="consultant">
+          <div className="sign-line" />
+          <div className="consultant-name">{meta.preparedBy || 'Đội ngũ X-DMAIC'}</div>
+          <div className="consultant-title">{meta.preparedTitle || 'Chuyên gia tư vấn bảo mật'}, X-DMAIC</div>
+        </div>
+        <dl className="closing-contact">
+          <div><dt>Website</dt><dd>{COMPANY.website}</dd></div>
+          <div><dt>Email</dt><dd>{COMPANY.email}</dd></div>
+          <div><dt>Hotline</dt><dd>{COMPANY.phones.map((ph) => <div key={ph}>{ph}</div>)}</dd></div>
+        </dl>
+      </div>
     </section>
   );
 }
@@ -352,7 +390,7 @@ export function buildReportHtml(results, meta, previous) {
       <Findings a={a} />
       <TechnicalProfile results={results} />
       <Scope results={results} meta={meta} />
-      <Closing />
+      <Closing results={results} meta={meta} />
     </main>
   );
   // Domain comes from scan data: restrict it before using it in a CSS string or file name

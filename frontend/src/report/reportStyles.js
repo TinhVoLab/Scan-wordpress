@@ -46,29 +46,35 @@ p { margin: 0 0 2.5mm; max-width: 165mm; }
 .muted { color: var(--ink-2); }
 .mono { font-family: var(--mono); font-size: 8pt; }
 
-/* ---------- Cover (drenched navy) ---------- */
-.cover { height: 297mm; padding: 20mm 22mm 18mm; background: var(--navy); color: var(--on-navy);
-  display: grid; grid-template-rows: auto 1fr auto; }
+/* ---------- Cover (drenched navy, brand X motif) ---------- */
+.cover { height: 297mm; padding: 20mm 22mm 17mm; background: var(--navy); color: var(--on-navy);
+  display: grid; grid-template-rows: auto 1fr auto; position: relative; overflow: hidden; }
+.cover > *:not(.cover-mark) { position: relative; }
+.cover-mark { position: absolute; right: -34mm; top: 30mm; height: 190mm; fill: oklch(0.275 0.08 262); }
 .cover-top { display: flex; justify-content: space-between; align-items: center; }
 .cover-logo { height: 13mm; }
 .cover-flag { font-size: 7.5pt; font-weight: 600; letter-spacing: .2em; text-transform: uppercase; color: var(--on-navy-2);
   border: 1px solid oklch(0.97 0.01 262 / .35); padding: 1.6mm 3.5mm; border-radius: 1mm; }
-.cover-main { align-self: center; }
+.cover-main { align-self: center; padding-bottom: 6mm; }
 .cover-eyebrow { color: var(--lime); font-size: 9pt; font-weight: 600; letter-spacing: .16em; text-transform: uppercase; }
-.cover-domain { color: var(--on-navy); font-size: 40pt; font-weight: 800; letter-spacing: -.02em; line-height: 1.05;
-  margin: 7mm 0 5mm; word-break: break-word; }
+.cover-domain { color: var(--on-navy); font-size: 42pt; font-weight: 800; letter-spacing: -.025em; line-height: 1.04;
+  margin: 6mm 0 6mm; max-width: 150mm; word-break: break-word; }
+.cover-client-row { display: flex; align-items: center; gap: 5mm; }
+.cover-client-logo { display: inline-flex; align-items: center; justify-content: center; height: 13mm; padding: 2mm 3.5mm;
+  background: var(--paper); border-radius: 1.5mm; }
+.cover-client-logo img { max-height: 9mm; max-width: 38mm; }
 .cover-client { font-size: 12pt; color: var(--on-navy-2); }
 .cover-client strong { color: var(--on-navy); font-weight: 600; }
-.cover-verdict { display: grid; grid-template-columns: auto 1fr; gap: 9mm; align-items: center; margin-top: 18mm;
-  padding-top: 9mm; border-top: 1px solid var(--on-navy-rule); }
-.cover-grade { font-size: 92pt; font-weight: 800; line-height: .8; letter-spacing: -.04em; }
+.cover-verdict { display: grid; grid-template-columns: 30mm 1fr; gap: 7mm; align-items: center; padding: 8mm 0; }
+.cover-grade { font-size: 96pt; font-weight: 800; line-height: .78; letter-spacing: -.05em; }
 .cover-kicker { font-size: 7.5pt; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: var(--on-navy-2); }
-.cover-verdict-text { font-size: 14pt; font-weight: 600; color: var(--on-navy); margin-top: 2mm; max-width: 105mm; line-height: 1.35; }
+.cover-verdict-text { font-size: 15pt; font-weight: 600; color: var(--on-navy); margin-top: 1.5mm; line-height: 1.3; }
+.cover-counts { margin-top: 2mm; font-size: 9pt; color: var(--on-navy-2); font-weight: 500; }
 .cover-meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0 8mm; margin: 0; }
 .cover-meta div { padding: 3mm 0; border-top: 1px solid var(--on-navy-rule); }
 .cover-meta dt { font-size: 7pt; letter-spacing: .14em; text-transform: uppercase; color: var(--on-navy-2); font-weight: 600; }
 .cover-meta dd { margin: 1mm 0 0; font-size: 9pt; color: var(--on-navy); font-weight: 500; word-break: break-all; }
-.cover-note { margin-top: 7mm; font-size: 7.5pt; color: var(--on-navy-2); }
+.cover-note { margin-top: 6mm; font-size: 7.5pt; color: var(--on-navy-2); }
 
 /* Grade colors (text); lighter variants on navy */
 .g-A { color: var(--sev-low); } .g-B { color: var(--grade-b); } .g-C { color: var(--sev-medium); }
@@ -179,20 +185,33 @@ td.yes { color: var(--sev-low); font-weight: 600; } td.no { color: var(--sev-cri
 .checklist { margin: 0; padding-left: 4.5mm; columns: 2; column-gap: 10mm; }
 .checklist li { margin-bottom: 1.2mm; break-inside: avoid; }
 
-/* ---------- Closing page (drenched navy) ---------- */
-.closing { height: 297mm; background: var(--navy); color: var(--on-navy); padding: 20mm 22mm 18mm;
-  display: grid; grid-template-rows: auto 1fr auto; }
+/* ---------- Closing page (drenched navy, mirrored motif, single call to action) ---------- */
+.closing { height: 297mm; background: var(--navy); color: var(--on-navy); padding: 20mm 22mm 17mm;
+  display: grid; grid-template-rows: auto 1fr auto; position: relative; overflow: hidden; }
+.closing > *:not(.closing-mark) { position: relative; }
+.closing-mark { position: absolute; left: -52mm; top: 62mm; height: 180mm; fill: oklch(0.275 0.08 262); }
 .closing-logo { height: 12mm; }
-.closing-body { align-self: center; display: grid; grid-template-columns: 1fr 1fr; gap: 14mm; }
-.closing h2 { color: var(--on-navy); font-size: 26pt; font-weight: 800; letter-spacing: -.02em; line-height: 1.12; }
-.closing-lead { color: var(--on-navy-2); font-size: 10.5pt; margin-top: 6mm; }
+.closing-body { align-self: center; display: grid; grid-template-columns: 1.1fr 1fr; gap: 14mm; align-items: start; }
+.closing h2 { color: var(--on-navy); font-size: 25pt; font-weight: 800; letter-spacing: -.02em; line-height: 1.14; margin-top: 5mm; }
+.closing-lead { color: var(--on-navy-2); font-size: 10pt; margin-top: 5mm; }
+.cta { display: grid; grid-template-columns: 30mm 1fr; gap: 5mm; align-items: center; margin-top: 8mm; }
+.qr { width: 30mm; height: 30mm; display: block; border-radius: 1.5mm; }
+.qr .qr-bg { fill: var(--paper); } .qr .qr-fg { fill: var(--navy); }
+.cta-title { font-size: 11pt; font-weight: 700; color: var(--lime); }
+.cta-sub { font-size: 9.5pt; color: var(--on-navy); margin-top: 1mm; }
+.cta-ref { white-space: nowrap; font-family: var(--mono); font-size: 7pt; color: var(--on-navy-2); margin-top: 2.5mm; }
 .services { list-style: none; margin: 0; padding: 0; }
 .services li { display: grid; grid-template-columns: 11mm 1fr; padding: 5mm 0; border-top: 1px solid var(--on-navy-rule); }
 .services li:last-child { border-bottom: 1px solid var(--on-navy-rule); }
 .services .n { color: var(--lime); font-weight: 700; font-size: 9pt; }
 .services h3 { color: var(--on-navy); font-size: 11.5pt; margin-bottom: 1.2mm; }
 .services p { color: var(--on-navy-2); font-size: 9pt; margin: 0; }
-.closing-contact { display: grid; grid-template-columns: repeat(3, auto); justify-content: start; gap: 0 14mm; margin: 0; }
+.closing-foot { display: grid; grid-template-columns: 1.1fr 1fr; gap: 14mm; align-items: end; }
+.sign-line { width: 55mm; height: 14mm; border-bottom: 1px solid oklch(0.97 0.01 262 / .5); margin-bottom: 2.5mm; }
+.consultant-name { font-size: 11pt; font-weight: 700; color: var(--on-navy); }
+.consultant-title { font-size: 8.5pt; color: var(--on-navy-2); margin-top: .5mm; }
+.closing-contact { display: grid; gap: 2.5mm; margin: 0; }
+.closing-contact div { display: grid; grid-template-columns: 20mm 1fr; align-items: baseline; }
 .closing-contact dt { font-size: 7pt; letter-spacing: .14em; text-transform: uppercase; color: var(--lime); font-weight: 600; }
-.closing-contact dd { margin: 1.2mm 0 0; font-size: 10.5pt; color: var(--on-navy); font-weight: 500; }
+.closing-contact dd { margin: 0; white-space: nowrap; font-size: 10pt; color: var(--on-navy); font-weight: 500; }
 `;

@@ -316,8 +316,24 @@ function App() {
 
   const openExport = () => {
     let preparedBy = '';
-    try { preparedBy = localStorage.getItem('xdscan_prepared_by') || ''; } catch { /* storage unavailable */ }
-    setExportForm({ client: '', authorization: '', preparedBy });
+    let preparedTitle = '';
+    try {
+      preparedBy = localStorage.getItem('xdscan_prepared_by') || '';
+      preparedTitle = localStorage.getItem('xdscan_prepared_title') || '';
+    } catch { /* storage unavailable */ }
+    setExportForm({ client: '', authorization: '', preparedBy, preparedTitle, clientLogo: '' });
+  };
+
+  // Client logo for the cover: raster formats only (no SVG), small enough to embed
+  const loadClientLogo = (file) => {
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > 1024 * 1024) {
+      addLog('WARN', 'Logo khách hàng cần là PNG, JPG hoặc WebP, tối đa 1 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => setExportForm((f) => ({ ...f, clientLogo: String(reader.result) }));
+    reader.readAsDataURL(file);
   };
 
   const exportPdf = async () => {
@@ -327,7 +343,10 @@ function App() {
       const { buildReportHtml, reportId } = await import('./report/ReportDocument');
       const date = new Date();
       const meta = { ...exportForm, date, id: reportId(results.domain, date) };
-      try { localStorage.setItem('xdscan_prepared_by', exportForm.preparedBy); } catch { /* storage unavailable */ }
+      try {
+        localStorage.setItem('xdscan_prepared_by', exportForm.preparedBy);
+        localStorage.setItem('xdscan_prepared_title', exportForm.preparedTitle);
+      } catch { /* storage unavailable */ }
       const previous = window.backend?.getLastScan ? await window.backend.getLastScan(results.domain) : null;
       const { html, analysis, title } = buildReportHtml(results, meta, previous);
 
@@ -376,8 +395,18 @@ function App() {
             </label>
             <label>
               Người thực hiện
-              <input value={exportForm.preparedBy} placeholder="Nguyễn Văn A, X-DMAIC"
+              <input value={exportForm.preparedBy} placeholder="Nguyễn Văn A"
                 onChange={(e) => setExportForm({ ...exportForm, preparedBy: e.target.value })} />
+            </label>
+            <label>
+              Chức danh
+              <input value={exportForm.preparedTitle} placeholder="Chuyên gia tư vấn bảo mật"
+                onChange={(e) => setExportForm({ ...exportForm, preparedTitle: e.target.value })} />
+            </label>
+            <label>
+              Logo khách hàng (tuỳ chọn)
+              <input type="file" accept="image/png,image/jpeg,image/webp"
+                onChange={(e) => loadClientLogo(e.target.files?.[0])} />
             </label>
             <div className="modal-actions">
               <button className="action-btn" disabled={exporting} onClick={() => setExportForm(null)}>HUỶ</button>
