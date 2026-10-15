@@ -96,6 +96,8 @@ function App() {
   const [reportView, setReportView] = useState('security'); // Sub-view for markdown reports
   const scrollRef = useRef(null);
   const fullResults = results && !results.summary_only;
+  const [exportForm, setExportForm] = useState(null); // null = dialog closed
+  const [exporting, setExporting] = useState(false);
   const ws = useRef(null);
 
   useEffect(() => {
@@ -312,8 +314,80 @@ function App() {
     element.click();
   };
 
+  const openExport = () => {
+    let preparedBy = '';
+    try { preparedBy = localStorage.getItem('xdscan_prepared_by') || ''; } catch { /* storage unavailable */ }
+    setExportForm({ client: '', authorization: '', preparedBy });
+  };
+
+  const exportPdf = async () => {
+    setExporting(true);
+    try {
+      // Loaded on demand: react-dom/server and the report stylesheet are only needed here
+      const { buildReportHtml, reportId } = await import('./report/ReportDocument');
+      const date = new Date();
+      const meta = { ...exportForm, date, id: reportId(results.domain, date) };
+      try { localStorage.setItem('xdscan_prepared_by', exportForm.preparedBy); } catch { /* storage unavailable */ }
+      const previous = window.backend?.getLastScan ? await window.backend.getLastScan(results.domain) : null;
+      const { html, analysis, title } = buildReportHtml(results, meta, previous);
+
+      if (window.backend?.exportPdf) {
+        const res = await window.backend.exportPdf(html, title);
+        if (res.saved) {
+          // The delivered report becomes the baseline for the next assessment's progress section
+          await window.backend.saveScan(results.domain, {
+            savedAt: date.toISOString(),
+            reportId: meta.id,
+            client: meta.client,
+            grade: analysis.overallGrade,
+            findings: results.findings.map((f) => ({ title: f.title, severity: f.severity, category: f.category })),
+          });
+          addLog('PASS', `Đã xuất báo cáo ${meta.id} (xếp hạng ${analysis.overallGrade}): ${res.filePath}`);
+        }
+      } else {
+        const w = window.open('', '_blank');
+        w.document.write(html);
+        w.document.close();
+        w.print();
+      }
+      setExportForm(null);
+    } catch (err) {
+      addLog('CRIT', `Xuất báo cáo thất bại: ${err.message}`);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <div className="terminal-container">
+      {exportForm && (
+        <div className="modal-backdrop" onClick={() => !exporting && setExportForm(null)}>
+          <div className="modal" onClick={(e) => e.stopPropagation()}>
+            <h3>Xuất báo cáo PDF cho khách hàng</h3>
+            <label>
+              Khách hàng
+              <input autoFocus value={exportForm.client} placeholder="Công ty TNHH ABC"
+                onChange={(e) => setExportForm({ ...exportForm, client: e.target.value })} />
+            </label>
+            <label>
+              Căn cứ ủy quyền kiểm tra
+              <input value={exportForm.authorization} placeholder="Phiếu đăng ký x-dmaic.com ngày 16/10/2026"
+                onChange={(e) => setExportForm({ ...exportForm, authorization: e.target.value })} />
+            </label>
+            <label>
+              Người thực hiện
+              <input value={exportForm.preparedBy} placeholder="Nguyễn Văn A — X-DMAIC"
+                onChange={(e) => setExportForm({ ...exportForm, preparedBy: e.target.value })} />
+            </label>
+            <div className="modal-actions">
+              <button className="action-btn" disabled={exporting} onClick={() => setExportForm(null)}>HUỶ</button>
+              <button className="action-btn primary" disabled={exporting} onClick={exportPdf}>
+                <Download size={12} /> {exporting ? 'ĐANG TẠO…' : 'XUẤT PDF'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <header className="terminal-header">
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <pre style={{ fontSize: '10px', lineHeight: '1', color: 'var(--terminal-green)', margin: 0 }}>
@@ -416,6 +490,9 @@ function App() {
                 </div>
                 <div className="stat-card">
                   <span className="stat-title">Action Center</span>
+                  <button className="action-btn primary" onClick={openExport}>
+                    <FileText size={12} /> XUẤT BÁO CÁO PDF
+                  </button>
                   <button className="action-btn" onClick={() => downloadReport('full')}>
                     <Download size={12} /> ALL REPORTS (MD)
                   </button>

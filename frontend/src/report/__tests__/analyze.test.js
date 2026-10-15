@@ -1,0 +1,80 @@
+import { describe, expect, it } from 'vitest';
+import { analyze, gradeOf } from '../analyze';
+import { enrichFinding } from '../knowledge';
+
+const f = (title, severity, category = 'Security Headers', evidence = '') => ({ title, severity, category, evidence });
+
+describe('gradeOf', () => {
+  it('maps scores to grades', () => {
+    expect(gradeOf(95, null)).toBe('A');
+    expect(gradeOf(80, null)).toBe('B');
+    expect(gradeOf(65, null)).toBe('C');
+    expect(gradeOf(50, null)).toBe('D');
+    expect(gradeOf(49, null)).toBe('F');
+  });
+  it('never lets a good average hide a critical or high issue', () => {
+    expect(gradeOf(98, 'critical')).toBe('D');
+    expect(gradeOf(98, 'high')).toBe('C');
+    expect(gradeOf(30, 'critical')).toBe('F');
+  });
+});
+
+describe('enrichFinding', () => {
+  it('localizes known findings with impact, steps, owner and effort', () => {
+    const e = enrichFinding(f('wp-config.php Exposed', 'critical', 'Critical Exposure'));
+    expect(e.titleVi).toMatch(/mật khẩu cơ sở dữ liệu/);
+    expect(e.fix.length).toBeGreaterThan(1);
+    expect(e.bucket).toBe(0);
+    expect(e.localized).toBe(true);
+  });
+  it('recalibrates overstated scanner severities', () => {
+    expect(enrichFinding(f('Missing Cross-Origin-Embedder-Policy (COEP)', 'medium')).severity).toBe('low');
+  });
+  it('falls back to the scanner text for unknown findings', () => {
+    const e = enrichFinding({ title: 'Brand new check', severity: 'medium', category: 'Other', description: 'desc', remediation: 'do x' });
+    expect(e.titleVi).toBe('Brand new check');
+    expect(e.impact).toBe('desc');
+    expect(e.fix).toEqual(['do x']);
+    expect(e.localized).toBe(false);
+  });
+});
+
+describe('analyze', () => {
+  const results = {
+    findings: [
+      f('Cookie Missing HttpOnly Flag', 'medium', 'Session Management', 'PHPSESSID'),
+      f('Cookie Missing HttpOnly Flag', 'medium', 'Session Management', 'cart'),
+      f('SQL Injection Detected in Parameter: id', 'critical', 'SQL Injection'),
+      f('Missing meta description', 'low', 'SEO'),
+    ],
+  };
+
+  it('groups duplicates, orders by severity and excludes SEO', () => {
+    const a = analyze(results, null);
+    expect(a.total).toBe(3);
+    expect(a.groups).toHaveLength(2);
+    expect(a.groups[0].severity).toBe('critical');
+    expect(a.groups[0].ref).toBe('XD-01');
+    expect(a.groups[1].evidences).toEqual(['PHPSESSID', 'cart']);
+  });
+
+  it('caps the overall grade and reports why', () => {
+    const a = analyze(results, null);
+    expect(a.overallGrade).toBe('D');
+    expect(a.capped).toBe('critical');
+  });
+
+  it('reports progress against the previously delivered report', () => {
+    const previous = { savedAt: '2026-09-15T00:00:00Z', grade: 'F', findings: [{ title: 'wp-config.php Exposed' }, { title: 'Cookie Missing HttpOnly Flag' }] };
+    const a = analyze(results, previous);
+    expect(a.comparison.prevGrade).toBe('F');
+    expect(a.comparison.fixed).toHaveLength(1);
+    expect(a.comparison.added).toHaveLength(1);
+  });
+
+  it('gives a clean site an A', () => {
+    const a = analyze({ findings: [] }, null);
+    expect(a.overallGrade).toBe('A');
+    expect(a.capped).toBeNull();
+  });
+});

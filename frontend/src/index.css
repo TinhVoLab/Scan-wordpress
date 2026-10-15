@@ -356,3 +356,14 @@ a.action-btn { text-decoration: none; }
   transition: width 0.5s ease-in-out;
   box-shadow: 0 0 10px rgba(0, 255, 65, 0.4);
 }
+
+/* Client report export dialog */
+.action-btn.primary { background: var(--terminal-green); }
+.action-btn:disabled { opacity: .5; cursor: wait; }
+.modal-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, .7); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+.modal { background: var(--terminal-bg); border: 1px solid var(--terminal-green); padding: 20px; width: 100%; max-width: 460px; font-family: var(--font-mono); }
+.modal h3 { margin: 0 0 16px; color: var(--terminal-green); font-size: 14px; }
+.modal label { display: block; font-size: 11px; color: var(--terminal-dim); margin-bottom: 12px; text-transform: uppercase; }
+.modal input { display: block; width: 100%; margin-top: 4px; background: transparent; border: 1px solid var(--terminal-dim); color: var(--terminal-green); padding: 8px; font-family: var(--font-mono); font-size: 13px; }
+.modal input:focus { outline: none; border-color: var(--terminal-green); }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }

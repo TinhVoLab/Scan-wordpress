@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const path = require('path');
 const { spawn } = require('child_process');
 const fs = require('fs');
@@ -79,6 +79,56 @@ ipcMain.handle('get-config', () => ({
 }));
 
 ipcMain.handle('is-packaged', () => app.isPackaged);
+
+// --- Client PDF report ---
+// The report embeds content scraped from the scanned site, so it is rendered in a hidden,
+// sandboxed window with JavaScript disabled and no preload.
+ipcMain.handle('export-pdf', async (_event, html, suggestedName) => {
+    if (typeof html !== 'string' || html.length > 20 * 1024 * 1024) throw new Error('Invalid report');
+    const safeName = String(suggestedName || 'bao-cao-bao-mat').replace(/[^\w.-]+/g, '-').slice(0, 120);
+    const tmpFile = path.join(app.getPath('temp'), `xdscan-${crypto.randomBytes(8).toString('hex')}.html`);
+    fs.writeFileSync(tmpFile, html, { encoding: 'utf8', mode: 0o600 });
+    const win = new BrowserWindow({
+        show: false,
+        webPreferences: { javascript: false, sandbox: true, contextIsolation: true, nodeIntegration: false },
+    });
+    try {
+        await win.loadFile(tmpFile);
+        const pdf = await win.webContents.printToPDF({ printBackground: true, preferCSSPageSize: true });
+        const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+            defaultPath: path.join(app.getPath('documents'), `${safeName}.pdf`),
+            filters: [{ name: 'PDF', extensions: ['pdf'] }],
+        });
+        if (canceled || !filePath) return { saved: false };
+        fs.writeFileSync(filePath, pdf);
+        shell.showItemInFolder(filePath);
+        return { saved: true, filePath };
+    } finally {
+        win.destroy();
+        fs.rmSync(tmpFile, { force: true });
+    }
+});
+
+// --- Delivered-report history (local only), used to show progress between assessments ---
+const historyFile = (domain) => {
+    const dir = path.join(app.getPath('userData'), 'scan-history');
+    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    return path.join(dir, `${String(domain).toLowerCase().replace(/[^a-z0-9.-]/g, '_').slice(0, 200)}.json`);
+};
+const readHistory = (domain) => {
+    try { return JSON.parse(fs.readFileSync(historyFile(domain), 'utf8')); } catch { return []; }
+};
+
+ipcMain.handle('get-last-scan', (_event, domain) => {
+    const history = readHistory(domain);
+    return history.length ? history[history.length - 1] : null;
+});
+
+ipcMain.handle('save-scan', (_event, domain, entry) => {
+    const history = readHistory(domain).concat([entry]).slice(-10);
+    fs.writeFileSync(historyFile(domain), JSON.stringify(history), { encoding: 'utf8', mode: 0o600 });
+    return true;
+});
 
 app.whenReady().then(async () => {
     startBackend();
