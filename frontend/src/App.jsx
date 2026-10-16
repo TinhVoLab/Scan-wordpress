@@ -328,14 +328,14 @@ function App() {
     element.click();
   };
 
-  const openExport = () => {
+  const openExport = (kind = 'security') => {
     let preparedBy = '';
     let preparedTitle = '';
     try {
       preparedBy = localStorage.getItem('xdscan_prepared_by') || '';
       preparedTitle = localStorage.getItem('xdscan_prepared_title') || '';
     } catch { /* storage unavailable */ }
-    setExportForm({ kind: 'security', client: '', authorization: '', preparedBy, preparedTitle, clientLogo: '' });
+    setExportForm({ kind, client: '', authorization: '', preparedBy, preparedTitle, clientLogo: '' });
   };
 
   // Client logo for the cover: raster formats only (no SVG), small enough to embed
@@ -545,8 +545,11 @@ function App() {
                 </div>
                 <div className="stat-card">
                   <span className="stat-title">Action Center</span>
-                  <button className="action-btn primary" onClick={openExport}>
-                    <FileText size={12} /> XUẤT BÁO CÁO PDF
+                  <button className="action-btn primary" onClick={() => openExport('security')}>
+                    <FileText size={12} /> PDF BẢO MẬT
+                  </button>
+                  <button className="action-btn primary" onClick={() => openExport('seo')}>
+                    <FileText size={12} /> PDF SEO
                   </button>
                   <button className="action-btn" onClick={() => downloadReport('full')}>
                     <Download size={12} /> ALL REPORTS (MD)
@@ -658,6 +661,9 @@ function App() {
                <button className="action-btn" onClick={() => setView('terminal')}>
                 <ChevronLeft size={14} /> BACK
               </button>
+              <button className="action-btn primary" onClick={() => openExport('seo')}>
+                <FileText size={14} /> XUẤT PDF SEO
+              </button>
               <button className="action-btn" onClick={() => downloadReport('seo')}>
                 <Download size={14} /> DOWNLOAD SEO REPORT
               </button>
@@ -698,6 +704,9 @@ function App() {
             <div className="report-actions">
                <button className="action-btn" onClick={() => setView('terminal')}>
                 <ChevronLeft size={14} /> BACK
+              </button>
+              <button className="action-btn primary" onClick={() => openExport('security')}>
+                <FileText size={14} /> XUẤT PDF BẢO MẬT
               </button>
               <button className="action-btn" onClick={() => downloadReport('security')}>
                 <Download size={14} /> DOWNLOAD SECURITY REPORT
