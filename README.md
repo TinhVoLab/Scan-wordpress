@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/TinhVoLab/XDScan/actions/workflows/ci.yml"><img src="https://github.com/TinhVoLab/XDScan/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/TinhVoLab/Scan-wordpress/actions/workflows/ci.yml"><img src="https://github.com/TinhVoLab/Scan-wordpress/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <img src="https://img.shields.io/badge/n%E1%BB%81n_t%E1%BA%A3ng-macOS-0b1f4d" alt="Nền tảng: macOS">
   <img src="https://img.shields.io/badge/engine-Python%203.11%2B-0b1f4d" alt="Engine: Python 3.11+">
   <img src="https://img.shields.io/badge/desktop-Electron-0b1f4d" alt="Desktop: Electron">
