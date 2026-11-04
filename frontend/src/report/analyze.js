@@ -1,4 +1,7 @@
 import { enrichFinding } from './knowledge';
+import { AREAS } from './areas';
+
+export { AREAS };
 
 export const SEVERITY_ORDER = ['critical', 'high', 'medium', 'low', 'info'];
 export const SEVERITY_VI = {
@@ -12,15 +15,6 @@ export const SEVERITY_VI = {
 // Points deducted per finding; capped per area so one noisy area cannot zero the score
 const PENALTY = { critical: 40, high: 20, medium: 8, low: 3, info: 0 };
 
-export const AREAS = [
-  { id: 'tls', name: 'Mã hoá kết nối & chứng chỉ', categories: ['Transport Layer Security'] },
-  { id: 'headers', name: 'Cấu hình bảo mật trình duyệt', categories: ['Security Headers'] },
-  { id: 'session', name: 'Đăng nhập & phiên làm việc', categories: ['Session Management', 'Authentication', 'Authentication Bypass / DoS'] },
-  { id: 'exposure', name: 'Lộ lọt thông tin & cấu hình', categories: ['Information Disclosure', 'Sensitive Data Exposure', 'Critical Exposure', 'Configuration', 'Web Server Configuration', 'Network Security'] },
-  { id: 'injection', name: 'Lỗ hổng chèn mã (Injection/XSS)', categories: ['SQL Injection', 'SQL Injection (Blind)', 'Cross-Site Scripting (XSS)', 'Code Injection', 'Malicious Code Injection'] },
-  // Only scored when WordPress components were actually inventoried
-  { id: 'components', name: 'Plugin, theme và mã nguồn WordPress', categories: ['Vulnerable Component'], requiresComponents: true },
-];
 
 export function gradeOf(score, worst) {
   let grade = score >= 90 ? 'A' : score >= 80 ? 'B' : score >= 65 ? 'C' : score >= 50 ? 'D' : 'F';

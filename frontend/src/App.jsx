@@ -1,7 +1,8 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Terminal, FileText, ChevronLeft, Download } from 'lucide-react';
+import { areaNameOf } from './report/areas';
 import './index.css';
 
 // Visitors who want the full report register on x-dmaic.com; the register page reads
@@ -24,7 +25,7 @@ const buildLeadUrl = (r) => {
     `${c.critical || 0} critical/${c.high || 0} high/${c.medium || 0} medium/${c.low || 0} low`,
     `SEO ${r.seo_score ?? '-'}/100${r.seo_grade ? ` (${r.seo_grade})` : ''}`,
     `Headers ${r.header_score}`,
-    ...(r.top_findings || []).map((f) => f.title),
+    ...(r.top_areas || []).map((a) => `${areaNameOf(a.category)} (${a.count})`),
   ].join(' | ').slice(0, 480);
   const url = new URL(LEAD_URL);
   url.searchParams.set('ref', 'xdscan');
@@ -55,15 +56,15 @@ function LeadTeaser({ results }) {
         </div>
       </div>
       <div className="stat-card">
-        <span className="stat-title">Vấn đề nổi bật</span>
-        {(results.top_findings || []).map((f, i) => (
+        <span className="stat-title">Nhóm cần chú ý</span>
+        {(results.top_areas || []).map((a, i) => (
           <div key={i} style={{ fontSize: '12px', margin: '4px 0' }}>
-            <span style={{ color: SEVERITY_COLORS[f.severity] || '#888' }}>[{(f.severity || '').toUpperCase()}]</span> {f.title}
+            <span style={{ color: SEVERITY_COLORS[a.severity] || '#888' }}>[{(a.severity || '').toUpperCase()}]</span> {areaNameOf(a.category)}: {a.count} vấn đề
           </div>
         ))}
-        {results.total_findings > (results.top_findings || []).length && (
+        {results.total_findings > 0 && (
           <div style={{ fontSize: '12px', color: '#888' }}>
-            … và {results.total_findings - results.top_findings.length} vấn đề khác trong báo cáo đầy đủ.
+            Chi tiết từng lỗi chỉ gửi cho chủ website sau khi xác minh.
           </div>
         )}
       </div>
@@ -93,11 +94,13 @@ function App() {
   const [scanProgress, setScanProgress] = useState(0);
   const [results, setResults] = useState(null);
   const [view, setView] = useState('terminal'); // 'terminal', 'security', 'seo', 'full', 'inventory', 'compliance'
-  const [reportView, setReportView] = useState('security'); // Sub-view for markdown reports
   const scrollRef = useRef(null);
   const fullResults = results && !results.summary_only;
   const [exportForm, setExportForm] = useState(null); // null = dialog closed
   const [exporting, setExporting] = useState(false);
+  // Scan waiting for the operator's authorization reference (full) or the visitor's consent (passive)
+  const [pending, setPending] = useState(null);
+  const lastAuthorization = useRef('');
   const ws = useRef(null);
 
   useEffect(() => {
@@ -110,7 +113,7 @@ function App() {
     setLogs(prev => [...prev, { type: level, message }]);
   };
 
-  const connectWS = (url, config, retries = 3) => {
+  const connectWS = (url, config, consent, retries = 3) => {
     return new Promise((resolve, reject) => {
       const attempt = (n) => {
         const sock = new WebSocket(config.wsUrl);
@@ -132,6 +135,7 @@ function App() {
             token: config.token,
             id_token: config.idToken,
             app_check: config.appCheck,
+            ...consent,
           }));
           resolve(sock);
         };
@@ -205,10 +209,46 @@ function App() {
     return { wsUrl: `${wsProto}//${host}/ws/scan` };
   };
 
-  const startScan = async (url) => {
+  // Nothing is sent to the target before the operator gives an authorization reference
+  // (full scan) or the visitor confirms they may check the site (free passive check)
+  const requestScan = async (url) => {
     if (!url) return;
-    
     const config = await getConfig();
+    if (config.mode === 'full') {
+      setPending({ url, config, step: 'authorization' });
+      addLog('WARN', `Quét đầy đủ gửi request kiểm thử tới ${url}. Nhập căn cứ ủy quyền bằng văn bản của chủ website (mã phiếu đăng ký, số hợp đồng), hoặc "huỷ".`);
+    } else {
+      setPending({ url, config, step: 'consent' });
+      addLog('WARN', `Bạn là chủ sở hữu hoặc được ủy quyền kiểm tra ${url}? Gõ "c" để xác nhận, "k" để huỷ.`);
+    }
+  };
+
+  const answerPending = (answer) => {
+    const { url, config, step } = pending;
+    const value = answer.trim();
+    if (/^(huỷ|hủy|huy|cancel|k|không|khong|n|no)$/i.test(value)) {
+      setPending(null);
+      addLog('INFO', 'Đã huỷ lượt quét.');
+      return;
+    }
+    if (step === 'authorization') {
+      if (value.length < 3 || value.length > 200) {
+        addLog('WARN', 'Căn cứ ủy quyền cần từ 3 đến 200 ký tự.');
+        return;
+      }
+      setPending(null);
+      lastAuthorization.current = value;
+      addLog('PASS', `Căn cứ ủy quyền: ${value}`);
+      startScan(url, config, { authorization: { confirmed: true, reference: value } });
+    } else if (/^(c|có|co|y|yes)$/i.test(value)) {
+      setPending(null);
+      startScan(url, config, { consent: true });
+    } else {
+      addLog('WARN', 'Gõ "c" để xác nhận hoặc "k" để huỷ.');
+    }
+  };
+
+  const startScan = async (url, config, consent) => {
     setIsScanning(true);
     setScanProgress(0);
     setResults(null);
@@ -218,7 +258,8 @@ function App() {
       : `Initiating full security scan for: ${url}...`);
 
     try {
-      ws.current = await connectWS(url, config);
+      ws.current = await connectWS(url, config, consent);
+      let finished = false;
 
       ws.current.onmessage = (event) => {
         const data = JSON.parse(event.data);
@@ -234,15 +275,20 @@ function App() {
           setScanProgress(100);
           setResults(data.results);
           setIsScanning(false);
+          finished = true;
           ws.current.close();
         } else if (data.type === 'error') {
           addLog('CRIT', `Error: ${data.message}`);
           setIsScanning(false);
+          finished = true;
           ws.current.close();
         }
       };
 
-      ws.current.onerror = () => {
+      // A server restart or proxy timeout closes the socket without an error frame
+      ws.current.onclose = () => {
+        if (finished) return;
+        finished = true;
         addLog('CRIT', 'WebSocket connection lost during scan.');
         setIsScanning(false);
       };
@@ -252,6 +298,12 @@ function App() {
   };
 
   const handleKeyDown = (e) => {
+    if (e.key === 'Enter' && !isScanning && pending) {
+      addLog('INFO', `> ${input}`);
+      answerPending(input);
+      setInput('');
+      return;
+    }
     if (e.key === 'Enter' && !isScanning) {
       const url = input.trim();
       if (url === '/login') {
@@ -297,7 +349,7 @@ function App() {
         return;
       }
       if (url) {
-        startScan(url);
+        requestScan(url);
         setInput('');
       }
     }
@@ -335,7 +387,7 @@ function App() {
       preparedBy = localStorage.getItem('xdscan_prepared_by') || '';
       preparedTitle = localStorage.getItem('xdscan_prepared_title') || '';
     } catch { /* storage unavailable */ }
-    setExportForm({ kind, client: '', authorization: '', preparedBy, preparedTitle, clientLogo: '' });
+    setExportForm({ kind, client: '', authorization: lastAuthorization.current, preparedBy, preparedTitle, clientLogo: '' });
   };
 
   // Client logo for the cover: raster formats only (no SVG), small enough to embed
@@ -472,7 +524,7 @@ function App() {
         {fullResults && (
           <button 
             className={`nav-btn ${view === 'security' ? 'active' : ''}`}
-            onClick={() => { setView('security'); setReportView('security'); }}
+            onClick={() => setView('security')}
           >
             <FileText size={14} /> SECURITY AUDIT
           </button>
@@ -732,7 +784,11 @@ function App() {
             onKeyDown={handleKeyDown}
             disabled={isScanning}
             autoFocus
-            placeholder={isScanning ? "Scanning in progress..." : "Enter domain (e.g. google.com)"}
+            aria-label="Lệnh hoặc tên miền cần kiểm tra"
+            placeholder={isScanning ? "Scanning in progress..."
+              : pending?.step === 'authorization' ? 'Căn cứ ủy quyền (vd: Phiếu đăng ký #4521) hoặc "huỷ"'
+              : pending ? 'c = xác nhận, k = huỷ'
+              : "Enter domain (e.g. google.com)"}
           />
           {!isScanning && <span className="blinking-cursor"></span>}
         </div>

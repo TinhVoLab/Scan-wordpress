@@ -106,13 +106,39 @@ class TestBackendAccessControl(unittest.TestCase):
 
     def test_public_passive_scan_allowed_without_credentials(self):
         with self.client.websocket_connect("/ws/scan", headers={"origin": "file://"}) as ws:
-            ws.send_text(json.dumps({"url": "http://169.254.169.254"}))
+            ws.send_text(json.dumps({"url": "http://169.254.169.254", "consent": True}))
             msgs = [ws.receive_json()]
             while msgs[-1]["type"] == "log":
                 msgs.append(ws.receive_json())
         # Reached the engine (passive mode) and the SSRF guard stopped it
         self.assertTrue(any("passive" in m.get("message", "") or "Security" in m.get("message", "") for m in msgs))
         self.assertEqual(msgs[-1]["type"], "error")
+
+    def test_public_scan_requires_consent(self):
+        for extra in [{}, {"consent": "yes"}, {"consent": False}]:
+            self.assertIn("Consent required", self.ws({"url": "example.com", **extra})["message"])
+
+    def test_full_scan_requires_written_authorization(self):
+        key = self.main.SCAN_API_KEY
+        for auth in [None, {"reference": "HD-2026-01"}, {"confirmed": True}, {"confirmed": True, "reference": "  x "},
+                     {"confirmed": "true", "reference": "HD-2026-01"}, {"confirmed": True, "reference": "x" * 201}]:
+            self.main._rate_hits.clear()
+            msg = self.ws({"url": "example.com", "mode": "full", "token": key, "authorization": auth})["message"]
+            self.assertIn("Authorization required", msg, auth)
+
+    def test_authorized_full_scan_is_audited(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(self.main, "AUDIT_LOG_FILE", f"{d}/audit.jsonl"):
+            with self.client.websocket_connect("/ws/scan", headers={"origin": "file://"}) as ws:
+                ws.send_text(json.dumps({"url": "http://169.254.169.254", "mode": "full", "token": self.main.SCAN_API_KEY,
+                                         "authorization": {"confirmed": True, "reference": "Phiếu đăng ký #4521"}}))
+                msg = ws.receive_json()
+                while msg["type"] == "log":
+                    msg = ws.receive_json()
+            entries = [json.loads(line) for line in open(f"{d}/audit.jsonl", encoding="utf-8")]
+        self.assertEqual(entries[-1]["event"], "scan_start")
+        self.assertEqual(entries[-1]["authorization"], "Phiếu đăng ký #4521")
+        self.assertEqual((entries[-1]["mode"], entries[-1]["principal"]), ("full", "api-key"))
 
     def test_app_check_enforced_for_public(self):
         with mock.patch.object(self.main, "APP_CHECK_REQUIRED", True):
@@ -214,7 +240,10 @@ class TestPublicSummary(unittest.TestCase):
         self.assertNotIn("SECRET-FIX", dumped)
         self.assertNotIn("FULL", dumped)
         self.assertNotIn("asset_map", out)
-        self.assertEqual(out["top_findings"][0]["title"], "Weak TLS")    # most severe first
+        # Only areas, never vulnerability titles, for a site the visitor has not proven they own
+        self.assertNotIn("Weak TLS", dumped)
+        self.assertNotIn("top_findings", out)
+        self.assertEqual(out["top_areas"][0], {"category": "SSL/TLS", "severity": "high", "count": 1})
         self.assertEqual(out["total_findings"], 2)                       # SEO excluded
         self.assertEqual(out["risk_rating"], "HIGH")
         self.assertEqual(out["header_score"], "3/10")

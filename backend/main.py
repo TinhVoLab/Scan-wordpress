@@ -30,8 +30,9 @@ if len(SCAN_API_KEY) < 16:
 
 # Exact origin allowlist. In production set ALLOWED_ORIGINS, e.g.
 # "https://xd-audit.web.app,https://xd-audit.firebaseapp.com" (replaces the dev defaults).
-# "file://" / "null" are what Electron's loadFile() sends.
-_DEFAULT_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,file://,null"
+# "file://" is what Electron's loadFile() sends. "null" is never a default: any page can send
+# it from a sandboxed iframe. The desktop app sets ALLOWED_ORIGINS explicitly.
+_DEFAULT_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173,file://"
 ALLOWED_ORIGINS = {o.strip() for o in os.getenv("ALLOWED_ORIGINS", _DEFAULT_ORIGINS).split(",") if o.strip()}
 
 # Abuse / cost limits (per instance). Cloud Run: also cap --max-instances.
@@ -146,12 +147,45 @@ def consume_public_quota(target_url: str) -> Optional[str]:
 
 _SEVERITY_ORDER = {"critical": 0, "high": 1, "medium": 2, "low": 3, "info": 4}
 
+# Audit trail: who scanned what, when, and on whose authorization. Always written to the
+# log stream (Cloud Logging on Cloud Run); also appended to AUDIT_LOG_FILE when set (desktop).
+AUDIT_LOG_FILE = os.getenv("AUDIT_LOG_FILE", "")
+MAX_AUTH_REFERENCE = 200
+_audit_lock = threading.Lock()
+audit_logger = logging.getLogger("xdscan.audit")
+
+def audit(event: dict) -> None:
+    entry = {"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), **event}
+    line = json.dumps(entry, ensure_ascii=False)
+    audit_logger.info(line)
+    if AUDIT_LOG_FILE:
+        with _audit_lock:
+            fd = os.open(AUDIT_LOG_FILE, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+
+def parse_authorization(value) -> Optional[str]:
+    """Full scans need a written authorization reference (registration ID, contract number)."""
+    if not isinstance(value, dict) or value.get("confirmed") is not True:
+        return None
+    ref = value.get("reference")
+    if not isinstance(ref, str):
+        return None
+    ref = " ".join(ref.split())
+    return ref if 3 <= len(ref) <= MAX_AUTH_REFERENCE else None
+
 def public_summary(results: dict) -> dict:
     """Teaser for anonymous visitors: enough to show value, not the remediation detail.
     The full report is delivered by the X-DMAIC team after the visitor registers."""
     security = [f for f in results.get("findings", []) if f.get("category") != "SEO"]
     risk_rating, _, _, _, counts = ReportGenerator._calculate_risk(security)
-    top = sorted(security, key=lambda f: _SEVERITY_ORDER.get(f.get("severity"), 5))[:3]
+    # Areas only, never specific vulnerabilities: the visitor has not proven they own the site
+    areas = {}
+    for f in sorted(security, key=lambda f: _SEVERITY_ORDER.get(f.get("severity"), 5)):
+        if f.get("severity") == "info":
+            continue
+        a = areas.setdefault(f.get("category") or "Other", {"category": f.get("category") or "Other", "severity": f.get("severity"), "count": 0})
+        a["count"] += 1
     headers = results.get("headers", {})
     return {
         "summary_only": True,
@@ -161,7 +195,7 @@ def public_summary(results: dict) -> dict:
         "risk_rating": risk_rating,
         "severity_counts": counts,
         "total_findings": len(security),
-        "top_findings": [{"title": f.get("title"), "severity": f.get("severity")} for f in top],
+        "top_areas": list(areas.values())[:3],
         "seo_score": results.get("seo", {}).get("score"),
         "seo_grade": results.get("seo", {}).get("grade"),
         "header_score": f"{headers.get('header_score', 0)}/{headers.get('max_score', 0)}",
@@ -221,7 +255,8 @@ if not SERVE_WEB:
     # API-only mode (desktop app, local dev): Electron polls "/" for readiness
     @app.get("/")
     async def root():
-        return {"message": "WebSec Auditor API is running", "status": "online"}
+        # The desktop app checks this id so it never hands its token to another process on the port
+        return {"message": "WebSec Auditor API is running", "status": "online", "instance": os.getenv("XDSCAN_INSTANCE_ID", "")}
 
 @app.websocket("/ws/scan")
 async def websocket_endpoint(websocket: WebSocket):
@@ -260,6 +295,8 @@ async def websocket_endpoint(websocket: WebSocket):
         mode = request_data.get("mode", "passive")
         if mode not in ("passive", "full"):
             mode = "passive"
+        auth_reference = parse_authorization(request_data.get("authorization"))
+        consent = request_data.get("consent") is True
 
         # Authentication: operator/desktop API key (constant-time compare) or allowlisted Firebase user
         principal = None
@@ -291,6 +328,17 @@ async def websocket_endpoint(websocket: WebSocket):
             await websocket.close()
             return
 
+        # Consent before any request reaches the target
+        if mode == "full" and not auth_reference:
+            audit({"event": "scan_refused", "reason": "no_authorization", "mode": mode, "principal": principal, "ip": ip, "target": target_url})
+            await websocket.send_json({"type": "error", "message": "Authorization required: full scans need the site owner's written authorization reference"})
+            await websocket.close()
+            return
+        if mode == "passive" and not principal and not consent:
+            await websocket.send_json({"type": "error", "message": "Consent required: confirm you own or are authorized to check this website"})
+            await websocket.close()
+            return
+
         if not principal:
             quota_error = consume_public_quota(target_url)
             if quota_error:
@@ -304,7 +352,8 @@ async def websocket_endpoint(websocket: WebSocket):
             return
         slot_owned = True
 
-        logger.info("scan start mode=%s principal=%s ip=%s target=%s", mode, principal or "public", ip, target_url)
+        audit({"event": "scan_start", "mode": mode, "principal": principal or "public", "ip": ip, "target": target_url,
+               "authorization": auth_reference, "consent": consent or bool(auth_reference)})
 
         # Queue to stream logs from background thread to websocket
         log_queue = asyncio.Queue()
@@ -354,7 +403,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 break
 
     except WebSocketDisconnect:
-        print("[INFO] WebSocket client disconnected.")
+        logger.info("websocket client disconnected ip=%s", ip)
     except Exception:
         # Never leak internals (stack traces, paths) to the client
         logger.exception("websocket handler error ip=%s", ip)
