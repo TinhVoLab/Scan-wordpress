@@ -211,11 +211,18 @@ export const FINDINGS_KB = [
     effort: '2–8 giờ', owner: OWNER.dev,
   },
   {
-    match: /Reflected XSS|DOM-based XSS|Inline Event Handlers|JavaScript Protocol URLs|Dangerous Function/i,
-    title: 'Nguy cơ chèn mã độc vào trang (Cross-Site Scripting)',
-    impact: 'Kẻ tấn công có thể chèn mã chạy trên trình duyệt khách: đánh cắp phiên đăng nhập, hiển thị nội dung lừa đảo hoặc chuyển hướng khách hàng.',
-    fix: ['Mã hoá (escape) mọi dữ liệu người dùng trước khi hiển thị.', 'Tránh innerHTML/eval/document.write; dùng textContent.', 'Kết hợp triển khai CSP để giảm thiểu tác động.'],
+    match: /Reflected XSS/i,
+    title: 'Lỗ hổng chèn mã vào trang (Cross-Site Scripting)',
+    impact: 'Kẻ tấn công có thể gửi cho khách một đường link chứa mã độc chạy trên trình duyệt của họ: đánh cắp phiên đăng nhập, hiển thị nội dung lừa đảo hoặc chuyển hướng khách hàng.',
+    fix: ['Mã hoá (escape) dữ liệu của tham số bị ảnh hưởng theo đúng ngữ cảnh trước khi hiển thị.', 'Tránh innerHTML/eval/document.write; dùng textContent.', 'Kết hợp triển khai CSP để giảm thiểu tác động.'],
     effort: '2–6 giờ', owner: OWNER.dev,
+  },
+  {
+    match: /Script Patterns Need Manual Review/i,
+    title: 'Mã JavaScript nên được lập trình viên rà soát',
+    impact: 'Một số đoạn mã dùng cách viết có thể dẫn tới lỗ hổng nếu xử lý dữ liệu người dùng. Công cụ chưa xác nhận lỗ hổng nào; đây là khuyến nghị cải thiện chất lượng mã.',
+    fix: ['Lập trình viên rà soát các đoạn mã được liệt kê trong bằng chứng.', 'Chuyển sự kiện inline (onclick=...) sang addEventListener để có thể bật CSP chặt chẽ.'],
+    effort: '1–2 giờ', owner: OWNER.dev,
   },
   {
     match: /Potentially Malicious Pattern/i,

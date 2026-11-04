@@ -19,6 +19,7 @@ import urllib.parse
 import urllib.request
 import subprocess
 import datetime
+import time
 import ipaddress
 from urllib.error import HTTPError, URLError
 from socket import timeout
@@ -232,39 +233,60 @@ COMPLIANCE_MAP = {
     }
 }
 
+# Indicators of compromise: patterns that legitimate sites essentially never ship
 MALICIOUS_PATTERNS = [
-    (r'<script[^>]*>[^<]*eval\s*\(', "Suspicious eval() usage"),
-    (r'<script[^>]*>[^<]*document\.write\s*\(', "Document.write injection"),
-    (r'<script[^>]*src\s*=\s*["\']http://[^/]*\.tk', "Suspicious .tk domain script"),
+    (r'<script[^>]*src\s*=\s*["\']http://[^/"\']*\.tk[/"\']', "Script loaded from .tk domain over HTTP"),
     (r'<iframe[^>]*src\s*=\s*["\']javascript:', "JavaScript iframe src"),
-    (r'<script[^>]*>[^<]*unescape\s*\(', "unescape obfuscation"),
-    (r'<script[^>]*src\s*=\s*["\'][^"\']*\.ru/', "Script from .ru domain (check legitimacy)"),
     (r'CoinHive\.Anonymous', "Cryptojacking Script (CoinHive)"),
     (r'coinhive\.min\.js', "Cryptojacking Library"),
     (r'cryptonight\.wasm', "WebAssembly Cryptominer"),
-    (r'<script[^>]*>(?:\\x[0-9a-fA-F]{2}){10,}', "Excessive Hex-encoded obfuscation"),
-    (r'String\.fromCharCode\s*\(', "Character code obfuscation"),
-    (r'document\.createElement\s*\(\s*["\']iframe["\']', "Dynamic iframe creation (hidden ads)"),
-    (r'style\s*=\s*["\'][^"\']*display\s*:\s*none[^"\']*["\'][^>]*<iframe', "Hidden iframe (Clickjacking/Ads)"),
-    (r'overflow\s*:\s*hidden[^>]*position\s*:\s*absolute[^>]*left\s*:\s*-', "Hidden element off-screen"),
-    (r'bit\.ly|tinyurl\.com|cutt\.ly', "URL Shortener in script (potential redirect)"),
+    (r'<iframe[^>]*style\s*=\s*["\'][^"\']*(?:display\s*:\s*none|visibility\s*:\s*hidden)[^>]*src\s*=\s*["\']https?://', "Hidden iframe to external site"),
 ]
 
+# Common in minified libraries, analytics and ad tags: worth a manual look, never proof of compromise
+SCRIPT_REVIEW_PATTERNS = [
+    (r'<script[^>]*>(?:\\x[0-9a-fA-F]{2}){40,}', "Heavily hex-encoded inline script"),
+    (r'<script[^>]*>[^<]*\beval\s*\(\s*(?:unescape|atob|String\.fromCharCode)\s*\(', "eval() of decoded string (obfuscation)"),
+    (r'<script[^>]*src\s*=\s*["\'][^"\']*\.ru/', "Script loaded from .ru domain"),
+]
+
+# (path, content signature that proves the file is real, severity). A bare HTTP 200 is not
+# evidence: many sites answer every unknown path with a homepage or soft-404 page.
 SENSITIVE_PATHS = [
-    "/.env", "/.git/", "/.svn/", "/.hg/", "/.htaccess",
-    "/.htpasswd", "/robots.txt", "/sitemap.xml", "/config.php",
-    "/config.ini", "/wp-config.php", "/wp-admin/", "/phpmyadmin/",
-    "/.DS_Store", "/backup/", "/backup.zip", "/.bak", "/.old",
-    "/.sql", "/dump.sql", "/db.sql", "/database.sql",
-    "/api/", "/swagger.json", "/swagger-ui.html", "/api-docs/",
-    "/.well-known/security.txt", "/crossdomain.xml", "/clientaccesspolicy.xml",
-    "/server-status", "/.aws/", "/.docker/", "/docker-compose.yml",
-    "/.github/", "/.gitlab-ci.yml", "/jenkins/", "/actuator/",
-    "/actuator/health", "/actuator/env", "/actuator/configprops",
-    "/trace", "/metrics", "/heapdump", "/dump", "/health",
+    ("/.env", r'(?m)^\s*[A-Z][A-Z0-9_]*\s*=\s*\S', "high"),
+    ("/.git/HEAD", r'^ref: refs/', "high"),
+    ("/.git/config", r'\[core\]', "high"),
+    ("/.svn/entries", r'^\d+\s*$|svn:', "high"),
+    ("/.hg/requires", r'revlogv1|store|fncache', "high"),
+    ("/.htaccess", r'(?mi)^\s*(RewriteEngine|RewriteRule|Deny from|Allow from|Require |<IfModule|Options )', "medium"),
+    ("/.htpasswd", r'(?m)^[^:\s<>]+:(\$apr1\$|\$2[aby]\$|\{SHA\}|[./0-9A-Za-z]{13}$)', "high"),
+    ("/config.php", r'<\?php|\$\w+\s*=\s*[\'"]', "high"),
+    ("/config.ini", r'(?m)^\s*\[\w+\]\s*$', "medium"),
+    ("/wp-config.php", r'DB_PASSWORD|DB_NAME', "critical"),
+    ("/phpmyadmin/", r'phpMyAdmin', "medium"),
+    ("/.DS_Store", r'^\x00\x00\x00\x01Bud1', "low"),
+    ("/backup/", r'<title>Index of', "medium"),
+    ("/backup.zip", r'^PK\x03\x04', "critical"),
+    ("/dump.sql", r'CREATE TABLE|INSERT INTO|-- MySQL dump', "critical"),
+    ("/db.sql", r'CREATE TABLE|INSERT INTO|-- MySQL dump', "critical"),
+    ("/database.sql", r'CREATE TABLE|INSERT INTO|-- MySQL dump', "critical"),
+    ("/swagger.json", r'"(swagger|openapi)"\s*:', "low"),
+    ("/swagger-ui.html", r'SwaggerUIBundle|swagger-ui-bundle', "low"),
+    ("/api-docs/", r'"(swagger|openapi)"\s*:|SwaggerUIBundle', "low"),
+    ("/crossdomain.xml", r'allow-access-from\s+domain="\*"', "medium"),
+    ("/clientaccesspolicy.xml", r'<domain\s+uri="\*"', "medium"),
+    ("/server-status", r'Apache Server Status', "medium"),
+    ("/.aws/credentials", r'aws_access_key_id', "critical"),
+    ("/docker-compose.yml", r'(?m)^services\s*:', "medium"),
+    ("/.gitlab-ci.yml", r'(?m)^\s*(stages|script|image)\s*:', "low"),
+    ("/jenkins/", r'Jenkins', "medium"),
+    ("/actuator/env", r'"propertySources"|"activeProfiles"', "high"),
+    ("/actuator/configprops", r'"contexts"\s*:', "high"),
+    ("/actuator/heapdump", r'JAVA PROFILE', "critical"),
 ]
 
-DANGEROUS_METHODS = ["PUT", "DELETE", "TRACE", "OPTIONS", "PATCH", "CONNECT"]
+# OPTIONS itself is harmless (CORS preflight needs it)
+DANGEROUS_METHODS = ["PUT", "DELETE", "TRACE", "CONNECT"]
 
 class Colors:
     HEADER = '\033[95m'
@@ -877,13 +899,84 @@ class HeaderScanner:
 
         return result
 
+MAX_INJECTION_POINTS = 10
+MAX_PARAMS_PER_POINT = 5
+
+
+def _point_url(base: str, params: Dict[str, str]) -> str:
+    return f"{base}?{urllib.parse.urlencode(params)}" if params else base
+
+
+def collect_injection_points(target_url: str, body: str, crawl: Optional[Dict] = None) -> List[Dict]:
+    """GET endpoints with named parameters: the target URL itself, GET forms on the home
+    page, and parameterized links/forms found by the crawler. POST forms are never
+    submitted so a scan cannot create orders, comments or contact requests."""
+    points: List[Dict] = []
+    seen = set()
+
+    def add(url: str, params: Dict[str, str]):
+        parsed = urllib.parse.urlparse(url)
+        if parsed.scheme not in ("http", "https") or not params:
+            return
+        base = f"{parsed.scheme}://{parsed.netloc}{parsed.path or '/'}"
+        key = (base, tuple(sorted(params)))
+        if key in seen or len(points) >= MAX_INJECTION_POINTS:
+            return
+        seen.add(key)
+        points.append({"url": base, "params": dict(list(params.items())[:MAX_PARAMS_PER_POINT])})
+
+    def add_url(url: str):
+        q = urllib.parse.parse_qsl(urllib.parse.urlparse(url).query, keep_blank_values=True)
+        add(url, {k: v for k, v in q})
+
+    add_url(target_url)
+    for form in parse_get_forms(target_url, body):
+        add(form["url"], form["params"])
+    for item in (crawl or {}).get("param_urls", []):
+        add_url(item)
+    for form in (crawl or {}).get("forms", []):
+        add(form["url"], form["params"])
+    return points
+
+
+def parse_get_forms(page_url: str, body: str) -> List[Dict]:
+    forms = []
+    for m in re.finditer(r'<form\b([^>]*)>(.*?)</form>', body or "", re.I | re.S):
+        attrs, inner = m.group(1), m.group(2)
+        method = re.search(r'method\s*=\s*["\']?(\w+)', attrs, re.I)
+        if method and method.group(1).lower() != "get":
+            continue
+        action = re.search(r'action\s*=\s*["\']([^"\']*)["\']', attrs, re.I)
+        url = urllib.parse.urljoin(page_url, action.group(1) if action else page_url)
+        params = {}
+        for inp in re.finditer(r'<(?:input|textarea|select)\b([^>]*)>', inner, re.I):
+            a = inp.group(1)
+            name = re.search(r'name\s*=\s*["\']([^"\']+)["\']', a, re.I)
+            typ = re.search(r'type\s*=\s*["\']?(\w+)', a, re.I)
+            if not name or (typ and typ.group(1).lower() in ("submit", "button", "image", "file", "password", "hidden")):
+                continue
+            value = re.search(r'value\s*=\s*["\']([^"\']*)["\']', a, re.I)
+            params[name.group(1)] = value.group(1) if value else "test"
+        if params:
+            forms.append({"url": url.split("#")[0], "params": params})
+    return forms
+
+
 class XSSScanner:
+    DANGEROUS_SINKS = [(r'\beval\s*\(', "eval()"), (r'\bdocument\.write(?:ln)?\s*\(', "document.write()"),
+                       (r'\.innerHTML\s*=', "innerHTML"), (r'\.outerHTML\s*=', "outerHTML")]
+    DOM_SOURCES = ['location.search', 'location.hash', 'document.URL', 'document.documentURI',
+                   'document.referrer', 'window.name']
+
     @staticmethod
-    def scan(url: str, client: HTTPClient, body: str, findings: List[SecurityFinding], active: bool = True) -> Dict:
+    def scan(url: str, client: HTTPClient, body: str, findings: List[SecurityFinding], active: bool = True,
+             points: Optional[List[Dict]] = None) -> Dict:
         Logger.scan("Scanning for XSS vulnerabilities and malicious scripts...")
         result = {
             "malicious_patterns_found": [],
+            "review_patterns_found": [],
             "xss_test_results": [],
+            "points_tested": 0,
             "dom_sources": [],
             "dom_sinks": [],
             "risk_level": "low"
@@ -891,219 +984,217 @@ class XSSScanner:
 
         for pattern, description in MALICIOUS_PATTERNS:
             matches = re.findall(pattern, body, re.IGNORECASE)
-            if matches:
-                for match in matches[:3]:
-                    result["malicious_patterns_found"].append({
-                        "pattern": pattern[:50] + "...",
-                        "description": description,
-                        "match": str(match)[:100]
-                    })
-
-                findings.append(SecurityFinding(
-                    category="Malicious Code Injection",
-                    severity="critical" if "eval" in description or "document.write" in description else "high",
-                    title=f"Potentially Malicious Pattern: {description}",
-                    description=f"Detected suspicious pattern associated with {description}.",
-                    evidence=f"Pattern matched: {pattern[:60]}...",
-                    remediation="Review and sanitize all user inputs. Implement CSP. Audit third-party scripts.",
-                    cwe_id="CWE-79",
-                    cvss_score=8.8
-                ))
-                Logger.error(f"MALICIOUS PATTERN: {description}")
-
-        inline_events = re.findall(r'<\w+[^>]*\son\w+\s*=\s*["\'][^"\']*["\']', body, re.IGNORECASE)
-        if len(inline_events) > 0:
-            result["dom_sinks"].append(f"Found {len(inline_events)} inline event handlers")
+            if not matches:
+                continue
+            result["malicious_patterns_found"].append({"description": description, "match": str(matches[0])[:100]})
             findings.append(SecurityFinding(
-                category="Cross-Site Scripting (XSS)",
-                severity="medium",
-                title="Inline Event Handlers Detected",
-                description=f"Found {len(inline_events)} elements with inline event handlers.",
-                evidence=f"Examples: {str(inline_events[:2])[:150]}",
-                remediation="Move event handling to external JS files. Use addEventListener.",
-                cwe_id="CWE-79"
+                category="Malicious Code Injection",
+                severity="high",
+                title=f"Potentially Malicious Pattern: {description}",
+                description=f"Detected an indicator commonly associated with compromised sites: {description}.",
+                evidence=f"Match: {str(matches[0])[:120]}",
+                remediation="Identify where this code comes from (theme, plugin, manual edit). If unknown, run a full malware scan and rotate admin/FTP/database passwords.",
+                cwe_id="CWE-506",
+                cvss_score=7.5
             ))
+            Logger.error(f"MALICIOUS PATTERN: {description}")
 
-        js_urls = re.findall(r'href\s*=\s*["\']javascript:[^"\']*["\']', body, re.IGNORECASE)
+        review = [d for p, d in SCRIPT_REVIEW_PATTERNS if re.search(p, body, re.IGNORECASE)]
+        scripts = "\n".join(re.findall(r'<script[^>]*>(.*?)</script>', body, re.DOTALL | re.IGNORECASE))
+        sinks = [label for pattern, label in XSSScanner.DANGEROUS_SINKS if re.search(pattern, scripts)]
+        result["dom_sinks"] = sinks
+        result["dom_sources"] = [s for s in XSSScanner.DOM_SOURCES if s in scripts]
+        if result["dom_sources"] and sinks:
+            review.append(f"DOM source ({', '.join(result['dom_sources'][:3])}) and sink ({', '.join(sinks[:3])}) in inline scripts")
+        inline_events = len(re.findall(r'<\w+[^>]*\son[a-z]+\s*=\s*["\']', body, re.IGNORECASE))
+        js_urls = len(re.findall(r'href\s*=\s*["\']javascript:(?!\s*(?:void\s*\(?0\)?|;)?\s*["\'])', body, re.IGNORECASE))
+        if inline_events:
+            review.append(f"{inline_events} inline event handlers (block a strict CSP)")
         if js_urls:
-            result["dom_sinks"].append(f"Found {len(js_urls)} javascript: URLs")
+            review.append(f"{js_urls} javascript: links")
+        result["review_patterns_found"] = review
+        if review:
+            # One aggregated item: these are code-quality signals, not proven vulnerabilities
             findings.append(SecurityFinding(
                 category="Cross-Site Scripting (XSS)",
-                severity="medium",
-                title="JavaScript Protocol URLs Detected",
-                description="javascript: protocol in href can lead to XSS.",
-                evidence=f"Count: {len(js_urls)}",
-                remediation="Remove javascript: URLs. Use event listeners instead.",
+                severity="info",
+                title="Script Patterns Need Manual Review",
+                description="Inline JavaScript uses patterns that can lead to XSS if they handle user input. No exploitation was confirmed.",
+                evidence="; ".join(review)[:300],
+                remediation="Have a developer review these scripts. Prefer textContent over innerHTML, avoid eval/document.write, move inline handlers to addEventListener.",
                 cwe_id="CWE-79"
             ))
 
-        script_tags = re.findall(r'<script[^>]*>(.*?)</script>', body, re.DOTALL | re.IGNORECASE)
-        dangerous_functions = ['eval', 'document.write', 'innerHTML', 'outerHTML', 
-                              'document.location', 'window.location', 'setTimeout', 'setInterval']
-
-        for script in script_tags:
-            for func in dangerous_functions:
-                if func in script.lower():
-                    result["dom_sinks"].append(f"Script contains {func}()")
-                    if func in ['eval', 'document.write']:
-                        findings.append(SecurityFinding(
-                            category="Code Injection",
-                            severity="high",
-                            title=f"Dangerous Function '{func}' in Script",
-                            description=f"Use of {func}() can lead to code execution.",
-                            evidence=f"Found in script block",
-                            remediation=f"Avoid {func}(). Use safer alternatives like textContent.",
-                            cwe_id="CWE-94"
-                        ))
-
-        parsed = urllib.parse.urlparse(url)
-        if active and parsed.query:
-            polyglots = [
-                "'\"><img src=x onerror=alert(1)>",
-                "javascript:/*--></title></style></textarea></script></xmp><svg/onload=+',calc(1)'+>",
-                "\"><svg onload=alert(1)>",
-                "'-alert(1)-'"
-            ]
-            for payload in polyglots:
-                test_url = url + urllib.parse.quote(payload)
-                status, _, test_body = client.get(test_url)
-                if payload in test_body or "alert(1)" in test_body or "calc(1)" in test_body:
+        if active:
+            for point in (points or [])[:MAX_INJECTION_POINTS]:
+                result["points_tested"] += 1
+                hit = XSSScanner._test_point(client, point)
+                if hit:
+                    result["xss_test_results"].append(hit)
                     findings.append(SecurityFinding(
                         category="Cross-Site Scripting (XSS)",
-                        severity="high",
-                        title="Potential Reflected XSS",
-                        description="User input reflected in response without encoding.",
-                        evidence=f"Polyglot payload reflected: {payload}",
-                        remediation="Encode all output based on context. Use htmlspecialchars().",
+                        severity="high" if hit["context"] == "html" else "medium",
+                        title="Reflected XSS Confirmed" if hit["context"] == "html" else "Reflected XSS Possible (Script Context)",
+                        description=(f"Parameter '{hit['param']}' is written into the page without HTML encoding: an injected tag was rendered as markup."
+                                     if hit["context"] == "html" else
+                                     f"Parameter '{hit['param']}' is written unescaped inside a <script> block; breaking out of the string is likely."),
+                        evidence=f"GET {hit['url']}",
+                        remediation="Encode output for its context (HTML entity encoding, JSON-encode inside scripts). Add a strict CSP as defense in depth.",
                         cwe_id="CWE-79",
-                        cvss_score=7.1
+                        cvss_score=6.1 if hit["context"] == "html" else 5.4
                     ))
-                    Logger.error("REFLECTED XSS VULNERABILITY DETECTED!")
-                    break
+                    Logger.error(f"REFLECTED XSS: {hit['param']} @ {point['url']}")
 
-        dom_sources = ['location.href', 'location.search', 'location.hash', 
-                      'document.URL', 'document.documentURI', 'document.referrer',
-                      'window.name', 'document.cookie']
-        for source in dom_sources:
-            if source in body:
-                result["dom_sources"].append(source)
-
-        if result["dom_sources"] and result["dom_sinks"]:
-            findings.append(SecurityFinding(
-                category="Cross-Site Scripting (XSS)",
-                severity="high",
-                title="Potential DOM-based XSS",
-                description="DOM XSS sources and sinks detected in same page.",
-                evidence=f"Sources: {', '.join(result['dom_sources'][:3])}",
-                remediation="Sanitize DOM inputs. Avoid innerHTML with user-controlled data.",
-                cwe_id="CWE-79",
-                cvss_score=6.8
-            ))
-
-        if len(result["malicious_patterns_found"]) > 3:
-            result["risk_level"] = "critical"
-        elif len(result["malicious_patterns_found"]) > 0 or len(result["dom_sinks"]) > 5:
+        if result["malicious_patterns_found"] or result["xss_test_results"]:
             result["risk_level"] = "high"
-        elif len(result["dom_sinks"]) > 0:
+        elif review:
             result["risk_level"] = "medium"
-
         return result
 
+    @staticmethod
+    def _test_point(client: HTTPClient, point: Dict) -> Optional[Dict]:
+        for param in point["params"]:
+            token = os.urandom(4).hex()
+            marker = f"xd{token}"
+            # Harmless probe: an unknown tag and quote characters, no script execution
+            probe = f"{marker}'\"><xdtag{token}>"
+            params = dict(point["params"])
+            params[param] = probe
+            test_url = _point_url(point["url"], params)
+            status, headers, test_body = client.get(test_url)
+            if status <= 0 or marker not in test_body:
+                continue
+            ctype = {k.lower(): v for k, v in headers.items()}.get("content-type", "text/html")
+            if "html" not in ctype.lower():
+                continue
+            if f"<xdtag{token}>" in test_body:
+                return {"param": param, "url": test_url, "context": "html"}
+            for script in re.findall(r'<script[^>]*>(.*?)</script>', test_body, re.DOTALL | re.IGNORECASE):
+                if f"{marker}'" in script or f'{marker}"' in script:
+                    return {"param": param, "url": test_url, "context": "script"}
+        return None
+
+
 class SQLIScanner:
-    SQLI_PAYLOADS = [
-        "'", "\"", "OR 1=1", "OR '1'='1'", "' OR '1'='1", "\" OR \"1\"=\"1",
-        "admin'--", "') OR ('1'='1", "')) OR (('1'='1", "SLEEP(5)", "WAITFOR DELAY '0:0:5'"
-    ]
-    
+    # Syntax-breaking probes for error-based detection
+    ERROR_PAYLOADS = ["'", "\"", "')", "\\"]
+    # (true condition, false condition); both are valid SQL suffixes for a quoted string parameter
+    BOOLEAN_PAIRS = [("' AND '1'='1", "' AND '1'='2"), (" AND 1=1", " AND 1=2")]
+    TIME_PAYLOADS = ["' AND SLEEP({d})-- -", " AND SLEEP({d})", "'; WAITFOR DELAY '0:0:{d}'--", "' AND pg_sleep({d}) IS NULL-- -"]
+    DELAY = 5
+
     SQL_ERRORS = [
-        "SQL syntax", "mysql_fetch", "PostgreSQL query failed", 
-        "Microsoft OLE DB Provider for SQL Server", "Oracle Error", 
-        "SQLite3::SQLException", "Dynamic SQL Error", "valid MySQL result"
+        r"You have an error in your SQL syntax", r"mysql_fetch_\w+\(", r"Warning: mysqli?_",
+        r"PostgreSQL query failed", r"pg_query\(\)", r"unterminated quoted string at or near",
+        r"Microsoft OLE DB Provider for SQL Server", r"Unclosed quotation mark after the character string",
+        r"ORA-\d{5}", r"SQLite3?::(?:SQL)?Exception", r"SQLSTATE\[\w+\]", r"Dynamic SQL Error",
+        r"supplied argument is not a valid MySQL result",
     ]
 
     @staticmethod
-    def scan(url: str, client: HTTPClient, findings: List[SecurityFinding]) -> Dict:
+    def _errors_in(body: str) -> List[str]:
+        return [p for p in SQLIScanner.SQL_ERRORS if re.search(p, body or "", re.I)]
+
+    @staticmethod
+    def _timed_get(client: HTTPClient, url: str) -> Tuple[int, str, float]:
+        start = time.monotonic()
+        status, _, body = client.get(url, timeout=SQLIScanner.DELAY * 3)
+        return status, body, time.monotonic() - start
+
+    @staticmethod
+    def scan(url: str, client: HTTPClient, findings: List[SecurityFinding], points: Optional[List[Dict]] = None) -> Dict:
         Logger.scan("Scanning for SQL Injection (SQLi) vulnerabilities...")
-        result = {
-            "vulnerable_params": [],
-            "risk_level": "low"
-        }
-
-        parsed = urllib.parse.urlparse(url)
-        params = urllib.parse.parse_qs(parsed.query)
-
-        if not params:
-            Logger.info("No URL parameters found for SQLi testing.")
+        result = {"vulnerable_params": [], "points_tested": 0, "risk_level": "low"}
+        if points is None:
+            points = collect_injection_points(url, "")
+        if not points:
+            Logger.info("No parameterized endpoints found for SQLi testing.")
             return result
 
-        for param_name in params:
-            Logger.info(f"Testing parameter: {param_name} for Blind & Error-based SQLi")
-            is_vulnerable = False
-            
-            for payload in SQLIScanner.SQLI_PAYLOADS: # Test all payloads
-                test_params = params.copy()
-                test_params[param_name] = [payload]
-                
-                query_string = urllib.parse.urlencode(test_params, doseq=True)
-                test_url = f"{parsed.scheme}://{parsed.netloc}{parsed.path}?{query_string}"
-                
-                try:
-                    import time
-                    start_time = time.time()
-                    status, _, body = client.get(test_url, timeout=10)
-                    response_time = time.time() - start_time
-                    
-                    # Time-based check
-                    if response_time >= 4.5 and any(t in payload for t in ["SLEEP", "DELAY", "pg_sleep"]):
-                        is_vulnerable = True
-                        result["vulnerable_params"].append({
-                            "param": param_name,
-                            "payload": payload,
-                            "error_matched": "Time-based delay detected"
-                        })
-                        findings.append(SecurityFinding(
-                            category="SQL Injection (Blind)",
-                            severity="critical",
-                            title=f"Time-based Blind SQLi in Parameter: {param_name}",
-                            description=f"Parameter '{param_name}' is vulnerable to time-based blind SQLi.",
-                            evidence=f"Response delayed by {response_time:.2f}s for payload '{payload}'",
-                            remediation="Use parameterized queries.",
-                            cwe_id="CWE-89",
-                            cvss_score=9.8
-                        ))
-                        Logger.error(f"BLIND SQL INJECTION DETECTED: {param_name}")
-                        break
+        for point in points[:MAX_INJECTION_POINTS]:
+            result["points_tested"] += 1
+            base_status, base_body, base_time = SQLIScanner._timed_get(client, _point_url(point["url"], point["params"]))
+            if base_status <= 0:
+                continue
+            base_errors = set(SQLIScanner._errors_in(base_body))
+            for param in point["params"]:
+                hit = (SQLIScanner._error_based(client, point, param, base_errors)
+                       or SQLIScanner._boolean_based(client, point, param, base_body)
+                       or SQLIScanner._time_based(client, point, param, base_time))
+                if not hit:
+                    continue
+                result["vulnerable_params"].append(hit)
+                findings.append(SecurityFinding(
+                    category="SQL Injection (Blind)" if hit["technique"] != "error" else "SQL Injection",
+                    severity="critical",
+                    title=(f"SQL Injection Detected in Parameter: {param}" if hit["technique"] == "error"
+                           else f"{'Time' if hit['technique'] == 'time' else 'Boolean'}-based Blind SQLi in Parameter: {param}"),
+                    description=f"Parameter '{param}' at {point['url']} changes database behavior when SQL syntax is injected.",
+                    evidence=hit["evidence"],
+                    remediation="Use parameterized queries or prepared statements. Sanitize all user inputs.",
+                    cwe_id="CWE-89",
+                    cvss_score=9.8
+                ))
+                Logger.error(f"SQL INJECTION ({hit['technique']}): {param} @ {point['url']}")
+                break
 
-                    for error in SQLIScanner.SQL_ERRORS:
-                        if error.lower() in body.lower():
-                            is_vulnerable = True
-                            result["vulnerable_params"].append({
-                                "param": param_name,
-                                "payload": payload,
-                                "error_matched": error
-                            })
-                            
-                            findings.append(SecurityFinding(
-                                category="SQL Injection",
-                                severity="critical",
-                                title=f"SQL Injection Detected in Parameter: {param_name}",
-                                description=f"The application appears to be vulnerable to SQL injection through the '{param_name}' parameter.",
-                                evidence=f"Error message '{error}' found when injecting payload '{payload}'",
-                                remediation="Use parameterized queries or prepared statements. Sanitize all user inputs.",
-                                cwe_id="CWE-89",
-                                cvss_score=9.8
-                            ))
-                            Logger.error(f"SQL INJECTION VULNERABILITY DETECTED: {param_name}")
-                            break
-                    
-                    if is_vulnerable: break
-                except Exception as e:
-                    pass
-        
         if result["vulnerable_params"]:
             result["risk_level"] = "critical"
-            
         return result
+
+    @staticmethod
+    def _with(point: Dict, param: str, suffix: str) -> str:
+        params = dict(point["params"])
+        params[param] = f"{params[param]}{suffix}"
+        return _point_url(point["url"], params)
+
+    @staticmethod
+    def _error_based(client, point, param, base_errors) -> Optional[Dict]:
+        for payload in SQLIScanner.ERROR_PAYLOADS:
+            test_url = SQLIScanner._with(point, param, payload)
+            _, _, body = client.get(test_url)
+            new = [e for e in SQLIScanner._errors_in(body) if e not in base_errors]
+            if new:
+                return {"param": param, "technique": "error", "payload": payload,
+                        "evidence": f"Database error pattern '{new[0]}' appeared only after injecting {payload!r}: GET {test_url}"}
+        return None
+
+    @staticmethod
+    def _similar(a: str, b: str) -> float:
+        import difflib
+        # Line-level diff: fast on large pages and insensitive to small inline changes
+        return difflib.SequenceMatcher(None, (a or "").splitlines(), (b or "").splitlines()).ratio()
+
+    @staticmethod
+    def _boolean_based(client, point, param, base_body) -> Optional[Dict]:
+        for true_s, false_s in SQLIScanner.BOOLEAN_PAIRS:
+            # Repeat once so a page that changes on every load is never reported
+            confirmed = True
+            for _ in range(2):
+                _, _, t_body = client.get(SQLIScanner._with(point, param, true_s))
+                _, _, f_body = client.get(SQLIScanner._with(point, param, false_s))
+                if not (SQLIScanner._similar(base_body, t_body) > 0.98 and SQLIScanner._similar(t_body, f_body) < 0.9):
+                    confirmed = False
+                    break
+            if confirmed:
+                return {"param": param, "technique": "boolean", "payload": f"{true_s} / {false_s}",
+                        "evidence": f"Page with {true_s!r} matched the original; with {false_s!r} it differed. Reproduced twice."}
+        return None
+
+    @staticmethod
+    def _time_based(client, point, param, base_time) -> Optional[Dict]:
+        d = SQLIScanner.DELAY
+        for tpl in SQLIScanner.TIME_PAYLOADS:
+            _, _, t1 = SQLIScanner._timed_get(client, SQLIScanner._with(point, param, tpl.format(d=d)))
+            if t1 - base_time < d * 0.8:
+                continue
+            # Confirm: zero delay must be fast, the full delay must be slow again
+            _, _, t0 = SQLIScanner._timed_get(client, SQLIScanner._with(point, param, tpl.format(d=0)))
+            _, _, t2 = SQLIScanner._timed_get(client, SQLIScanner._with(point, param, tpl.format(d=d)))
+            if t0 - base_time < d * 0.5 and t2 - base_time >= d * 0.8:
+                return {"param": param, "technique": "time", "payload": tpl.format(d=d),
+                        "evidence": f"Baseline {base_time:.1f}s, SLEEP(0) {t0:.1f}s, SLEEP({d}) {t1:.1f}s and {t2:.1f}s: delay follows the injected value."}
+        return None
 
 class WordPressQualityAnalyzer:
     WP_BASE_PATHS = ["/wp-content/", "/wp-includes/", "/wp-admin/", "/xmlrpc.php"]
@@ -1119,19 +1210,30 @@ class WordPressQualityAnalyzer:
     ]
     PHP_INFO_PATHS = ["/phpinfo.php", "/info.php", "/php_info.php", "/test.php"]
 
+    # Libraries bundled under wp-includes carry their own version, not the WordPress one
+    VENDORED_WP_ASSETS = re.compile(
+        r'/wp-includes/(?:js/(?:jquery|underscore|backbone|imagesloaded|masonry|hoverintent|clipboard|codemirror|'
+        r'mediaelement|plupload|tinymce|thickbox|swfobject|swfupload|json2|zxcvbn|twemoji|crop|jcrop|dist/vendor)'
+        r'|css/(?:jquery|mediaelement))', re.I)
+
     @staticmethod
-    def _extract_wp_version(body: str) -> tuple:
-        # Check generator meta tag
-        m = re.search(r'<meta\s+name=[\'"]generator[\'"]\s+content=[\'"]WordPress\s+([\d.]+)[\'"]', body, re.I)
+    def _extract_wp_version(body: str, feed: str = "") -> tuple:
+        # Strong signals first: the generator meta tag, then the RSS feed generator
+        m = re.search(r'<meta\s+name=[\'"]generator[\'"]\s+content=[\'"]WordPress\s+(\d+\.\d+(?:\.\d+)?)', body, re.I)
         if m:
             return m.group(1), "generator meta tag"
-        # Check style/script query strings
-        m = re.search(r'/wp-includes/[^"\']+\?ver=([\d.]+)', body)
+        m = re.search(r'<generator>\s*https?://wordpress\.org/\?v=(\d+\.\d+(?:\.\d+)?)\s*</generator>', feed or "", re.I)
         if m:
-            return m.group(1), "asset version query string"
-        m = re.search(r'/wp-content/themes/[^"\']+\?ver=([\d.]+)', body)
-        if m:
-            return m.group(1), "theme asset version string"
+            return m.group(1), "RSS feed generator"
+        # Weak signal: ?ver= on core files, only when at least two distinct core files agree
+        votes: Dict[str, set] = {}
+        for path, ver in re.findall(r'(/wp-includes/[^"\'?\s]+)\?ver=(\d+\.\d+(?:\.\d+)?)\b', body):
+            if WordPressQualityAnalyzer.VENDORED_WP_ASSETS.search(path) or not re.match(r'^[2-9]\.\d', ver):
+                continue
+            votes.setdefault(ver, set()).add(path)
+        agreed = [(len(paths), ver) for ver, paths in votes.items() if len(paths) >= 2]
+        if agreed:
+            return max(agreed)[1], "core asset version strings"
         return None, None
 
     @staticmethod
@@ -1174,6 +1276,9 @@ class WordPressQualityAnalyzer:
 
         # --- Core version ---
         version, source = WordPressQualityAnalyzer._extract_wp_version(body)
+        if not version:
+            _, _, feed = client.get(f"{parsed.scheme}://{parsed.netloc}/feed/")
+            version, source = WordPressQualityAnalyzer._extract_wp_version(body, feed)
         result["version"] = version
         result["version_source"] = source
         if version:
@@ -1833,6 +1938,43 @@ class SecretScanner:
 
 class ReconScanner:
     @staticmethod
+    def probe_sensitive_paths(base_url: str, client: HTTPClient, findings: List[SecurityFinding], result: Dict) -> None:
+        # --- Baseline 404 Check ---
+        baseline_200_length = -1
+        try:
+            import uuid
+            random_path = f"/{uuid.uuid4().hex[:12]}_not_exist"
+            status_404, _, body_404 = client.get(base_url + random_path, allow_redirects=False)
+            if status_404 == 200:
+                baseline_200_length = len(body_404)
+        except Exception:
+            pass
+
+        cvss = {"critical": 9.1, "high": 7.5, "medium": 5.3, "low": 3.7}
+        for path, signature, severity in SENSITIVE_PATHS:
+            test_url = base_url + path
+            status, _, test_body = client.get(test_url, allow_redirects=False)
+            if status != 200 or not test_body:
+                continue
+            if baseline_200_length != -1 and abs(len(test_body) - baseline_200_length) < 50:
+                continue
+            # Error pages often echo the requested path; it must not count as the file's content
+            if not re.search(signature, test_body[:65536].replace(path.lstrip("/"), "")):
+                continue
+            result["sensitive_files"].append({"path": path, "status": status})
+            findings.append(SecurityFinding(
+                category="Sensitive Data Exposure",
+                severity=severity,
+                title=f"Exposed Sensitive Path: {path}",
+                description=f"Sensitive file or directory is publicly readable: {path}",
+                evidence=f"HTTP 200 on {test_url}; content matches the expected file format",
+                remediation="Remove the file from the web root or deny access in the web server configuration.",
+                cwe_id="CWE-538" if severity in ("critical", "high") else "CWE-200",
+                cvss_score=cvss[severity]
+            ))
+            Logger.error(f"SENSITIVE FILE EXPOSED: {path}")
+
+    @staticmethod
     def scan(url: str, domain: str, client: HTTPClient, findings: List[SecurityFinding], active: bool = True) -> Dict:
         Logger.scan("Performing reconnaissance...")
         result = {
@@ -1922,42 +2064,7 @@ class ReconScanner:
         parsed_target = urllib.parse.urlparse(url)
         base_url = f"{parsed_target.scheme}://{parsed_target.netloc}"
         
-        # --- Baseline 404 Check ---
-        baseline_200_length = -1
-        try:
-            import uuid
-            random_path = f"/{uuid.uuid4().hex[:12]}_not_exist"
-            status_404, _, body_404 = client.get(base_url + random_path, allow_redirects=False)
-            if status_404 == 200:
-                baseline_200_length = len(body_404)
-        except Exception:
-            pass
-
-        for path in SENSITIVE_PATHS:
-            test_url = base_url + path
-            try:
-                status, _, test_body = client.get(test_url, allow_redirects=False)
-                if status == 200:
-                    # False Positive check: If it matches the baseline 404 length, ignore it
-                    if baseline_200_length != -1 and abs(len(test_body) - baseline_200_length) < 50:
-                        continue
-                        
-                    result["sensitive_files"].append({"path": path, "status": status})
-                    severity = "high" if any(x in path for x in ['.env', 'config', 'wp-config', 'sql', 'dump']) else "medium"
-
-                    findings.append(SecurityFinding(
-                        category="Sensitive Data Exposure",
-                        severity=severity,
-                        title=f"Exposed Sensitive Path: {path}",
-                        description=f"Sensitive file or directory accessible: {path}",
-                        evidence=f"HTTP {status} on {test_url}",
-                        remediation="Restrict access, remove file, or add authentication.",
-                        cwe_id="CWE-200",
-                        cvss_score=7.5 if severity == "high" else 5.3
-                    ))
-                    Logger.error(f"SENSITIVE FILE EXPOSED: {path}")
-            except:
-                pass
+        ReconScanner.probe_sensitive_paths(base_url, client, findings, result)
 
         options_status, allowed = client.options(url)
         if options_status > 0:
@@ -1982,13 +2089,13 @@ class ReconScanner:
                 if resp.status_code == 200:
                     findings.append(SecurityFinding(
                         category="Web Server Configuration",
-                        severity="high",
+                        severity="low",
                         title="HTTP TRACE Enabled (Cross-Site Tracing)",
-                        description="TRACE method allows XST attacks to bypass HttpOnly cookie protections.",
+                        description="TRACE echoes requests back. Modern browsers block cross-site TRACE, so this is mainly a hardening issue.",
                         evidence="TRACE request returned 200 OK",
                         remediation="Disable TRACE method in web server configuration.",
                         cwe_id="CWE-693",
-                        cvss_score=6.8
+                        cvss_score=3.7
                     ))
                     Logger.error("TRACE method enabled - XST vulnerability!")
             except:
@@ -2290,8 +2397,8 @@ class ReportGenerator:
 
         if template_type in ["SEO", "FULL"]:
             seo_res = data.get('seo')
-            seo_ok = seo_res.get('score', 0) >= 80 if seo_res else True
-            seo_text = f"Score: {seo_res.get('score', 0)}/100" if seo_res else "N/A"
+            seo_ok = seo_res.get('grade', 'F') in ('A', 'B') if seo_res else True
+            seo_text = f"Score: {seo_res.get('score', 0)}/100, grade {seo_res.get('grade', '-')}" if seo_res else "N/A"
             checklist.append(("SEO Standards", seo_ok, seo_text, "Optimize Meta, Headings, and JSON-LD."))
 
         for cat, ok, details, advice in checklist:
@@ -2309,7 +2416,7 @@ class ReportGenerator:
         md = [
             "### 📈 SEO Executive Overview",
             "",
-            f"**Overall SEO Score: {score}/100**",
+            f"**Overall SEO Score: {score}/100 (grade {seo_res.get('grade', '-')})**",
             "",
             "This report focuses on search engine optimization and content discoverability.",
             "",
@@ -2560,7 +2667,7 @@ class ReportGenerator:
         md = [
             f"## 📈 SEO Performance Audit (v{seo.get('version', '2.0')})",
             "",
-            f"**Score: {seo.get('score', 0)}/100**",
+            f"**Score: {seo.get('score', 0)}/100 (grade {seo.get('grade', '-')})**",
             "",
             "| Check | Status | Impact | Description |",
             "|-------|--------|--------|-------------|"
@@ -2870,11 +2977,17 @@ class WebSecAuditor:
         Logger.scan("Phase 3/12: Security headers assessment...")
         header_result = HeaderScanner.scan(target_url, headers, self.findings)
 
-        Logger.scan("Phase 4/12: XSS and script injection analysis...")
-        xss_result = XSSScanner.scan(target_url, self.client, body, self.findings, active=active)
+        Logger.scan("Phase 4/12: Crawling for injection points, XSS and script analysis...")
+        # Crawl first so the injection checks cover parameterized pages and GET forms, not only the typed URL
+        mapper = AssetMapper(self.client) if active else AssetMapper(self.client, max_urls=10, max_depth=1)
+        asset_results, graph_data = mapper.scan(target_url)
+        points = collect_injection_points(target_url, body, asset_results) if active else []
+        if active:
+            Logger.info(f"Found {len(points)} parameterized endpoint(s) to test.")
+        xss_result = XSSScanner.scan(target_url, self.client, body, self.findings, active=active, points=points)
 
         Logger.scan("Phase 5/12: SQL Injection (SQLi) analysis" + ("..." if active else " skipped (passive mode)"))
-        sqli_result = SQLIScanner.scan(target_url, self.client, self.findings) if active else {}
+        sqli_result = SQLIScanner.scan(target_url, self.client, self.findings, points=points) if active else {}
 
         Logger.scan("Phase 6/12: WordPress backend quality analysis" + ("..." if active else " skipped (passive mode)"))
         cms_result = WordPressQualityAnalyzer.scan(target_url, self.client, body, self.findings) if active else {}
@@ -2893,9 +3006,7 @@ class WebSecAuditor:
         Logger.scan("Phase 10/12: Analyzing cookie security attributes...")
         cookies = CookieScanner.scan(headers, self.findings)
 
-        Logger.scan("Phase 11/12: Mapping visual assets and deep crawling...")
-        mapper = AssetMapper(self.client) if active else AssetMapper(self.client, max_urls=10, max_depth=1)
-        asset_results, graph_data = mapper.scan(target_url)
+        Logger.scan(f"Phase 11/12: Asset map built ({len(graph_data.get('nodes', []))} nodes)...")
 
         Logger.scan("Phase 12/12: Evaluating ISO 27001 & SOC 2 Compliance...")
 

@@ -22,7 +22,7 @@ const buildLeadUrl = (r) => {
     r.domain,
     `Risk ${r.risk_rating}`,
     `${c.critical || 0} critical/${c.high || 0} high/${c.medium || 0} medium/${c.low || 0} low`,
-    `SEO ${r.seo_score ?? '-'}/100`,
+    `SEO ${r.seo_score ?? '-'}/100${r.seo_grade ? ` (${r.seo_grade})` : ''}`,
     `Headers ${r.header_score}`,
     ...(r.top_findings || []).map((f) => f.title),
   ].join(' | ').slice(0, 480);
@@ -51,7 +51,7 @@ function LeadTeaser({ results }) {
         <div style={{ fontSize: '13px', lineHeight: '1.8' }}>
           SSL/TLS: {results.tls_valid ? 'Hợp lệ' : 'Có vấn đề'}<br />
           Security headers: {results.header_score}<br />
-          SEO: {results.seo_score ?? '-'}/100
+          SEO: {results.seo_score ?? '-'}/100{results.seo_grade ? ` (hạng ${results.seo_grade})` : ''}
         </div>
       </div>
       <div className="stat-card">
@@ -536,8 +536,8 @@ function App() {
                 </div>
                 <div className="stat-card">
                   <span className="stat-title">SEO Score</span>
-                  <div style={{ fontSize: '18px', color: results.seo.score < 50 ? 'var(--terminal-red)' : (results.seo.score < 80 ? 'var(--terminal-yellow)' : 'var(--terminal-green)') }}>
-                    {results.seo.score}/100
+                  <div style={{ fontSize: '18px', color: ['D', 'F'].includes(results.seo.grade) ? 'var(--terminal-red)' : (results.seo.grade === 'C' ? 'var(--terminal-yellow)' : 'var(--terminal-green)') }}>
+                    {results.seo.score}/100{results.seo.grade ? ` · ${results.seo.grade}` : ''}
                   </div>
                   <button className="action-btn" onClick={() => setView('seo')}>
                     VIEW SEO DETAILS
@@ -673,7 +673,7 @@ function App() {
                   WP SEO Assessment: {results.domain}
                 </h2>
                 <div style={{ fontSize: '24px', margin: '20px 0' }}>
-                  Total Score: <span style={{ color: 'var(--terminal-blue)' }}>{results.seo.score}/100</span>
+                  Total Score: <span style={{ color: 'var(--terminal-blue)' }}>{results.seo.score}/100{results.seo.grade ? ` · grade ${results.seo.grade}` : ''}</span>
                 </div>
              </div>
              <table className="seo-table">

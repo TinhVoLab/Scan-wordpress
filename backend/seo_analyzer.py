@@ -213,6 +213,9 @@ def pagespeed(url: str, client, strategy: str) -> Optional[Dict]:
         a = lh["audits"]
     except (ValueError, KeyError):
         return {"error": "Unexpected PageSpeed response"}
+    if (lh.get("categories", {}).get("performance") or {}).get("score") is None:
+        # Lighthouse could not finish (blocked, timeout): report "not measured", never 0/100
+        return {"error": "Lighthouse returned no performance score"}
 
     def num(k):
         return (a.get(k) or {}).get("numericValue")
@@ -228,7 +231,7 @@ def pagespeed(url: str, client, strategy: str) -> Optional[Dict]:
     field = {k: m.get("percentile") for k, m in field_metrics.items()
              if k in ("LARGEST_CONTENTFUL_PAINT_MS", "CUMULATIVE_LAYOUT_SHIFT_SCORE", "INTERACTION_TO_NEXT_PAINT")}
     return {
-        "score": round((lh["categories"]["performance"]["score"] or 0) * 100),
+        "score": round(lh["categories"]["performance"]["score"] * 100),
         "lcp_ms": num("largest-contentful-paint"),
         "cls": num("cumulative-layout-shift"),
         "tbt_ms": num("total-blocking-time"),
@@ -382,11 +385,28 @@ def evaluate(start_url: str, robots_found: bool, robots_text: str, sitemap_found
     return I
 
 
-def score_of(items: List[Dict]) -> int:
-    areas = {a: 100 for a in AREAS}
+SEVERITY_ORDER = ["critical", "high", "medium", "low", "info"]
+
+
+def grade_of(score: int, worst: Optional[str]) -> str:
+    """Same rule as the PDF (frontend/src/report/analyze.js gradeOf): a severe issue caps the
+    grade, so a critical problem can never hide behind a good average."""
+    grade = "A" if score >= 90 else "B" if score >= 80 else "C" if score >= 65 else "D" if score >= 50 else "F"
+    cap = {"critical": "D", "high": "C", "medium": "B"}.get(worst or "")
+    return max(grade, cap) if cap else grade
+
+
+def score_of(items: List[Dict], performance_measured: bool = True) -> int:
+    # Performance is only scored when PageSpeed data exists; an unmeasured area is not a perfect one
+    areas = {a: 100 for a in AREAS if a != "performance" or performance_measured}
     for it in items:
-        areas[it["area"]] = max(0, areas[it["area"]] - PENALTY.get(it["severity"], 0))
+        if it["area"] in areas:
+            areas[it["area"]] = max(0, areas[it["area"]] - PENALTY.get(it["severity"], 0))
     return round(sum(areas.values()) / len(areas))
+
+
+def worst_of(items: List[Dict]) -> Optional[str]:
+    return next((s for s in SEVERITY_ORDER if any(i["severity"] == s for i in items)), None)
 
 
 class SEOAnalyzer:
@@ -432,8 +452,15 @@ class SEOAnalyzer:
         findings += [{"category": AREAS[p["area"]], "title": p["title"], "status": "PASS", "impact": "Info",
                       "description": "OK", "weight": 0} for p in issues.passed]
         home = pages[0]
+        measured = bool((psi or {}).get("mobile") and not psi["mobile"].get("error"))
+        score, worst = score_of(issues.items, measured), worst_of(issues.items)
+        grade = grade_of(score, worst)
         return {
-            "score": score_of(issues.items),
+            "score": score,
+            "grade": grade,
+            # Set when the grade was lowered by the most severe issue
+            "capped_by": worst if grade != grade_of(score, None) else None,
+            "performance_measured": measured,
             "findings": findings,
             "issues": issues.items,
             "passed": issues.passed,

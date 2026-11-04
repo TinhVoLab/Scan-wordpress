@@ -29,7 +29,10 @@ class AssetMapper:
             "styles": [],
             "images": [],
             "external": [],
-            "broken": []
+            "broken": [],
+            # Injection points for the active XSS/SQLi checks
+            "param_urls": [],
+            "forms": []
         }
         self.graph_data = {"nodes": [], "links": []}
         self.lock = threading.Lock()
@@ -53,7 +56,9 @@ class AssetMapper:
         active_threads = []
         
         def worker():
-            while not q.empty() and len(self.visited) < self.max_urls:
+            # Drain until the queue stays empty; the URL budget is enforced when enqueueing,
+            # so every URL that was counted as visited is actually fetched
+            while True:
                 try:
                     current_url, depth = q.get(timeout=2)
                 except queue.Empty:
@@ -75,11 +80,14 @@ class AssetMapper:
                 
                 # Extract Assets
                 self._extract_assets(soup, current_url, base_domain)
+                self._extract_injection_points(soup, current_url, base_domain)
 
                 # Extract Links for deeper crawling
                 if depth < self.max_depth:
                     for a in soup.find_all('a', href=True):
                         full_url = urljoin(current_url, a['href'])
+                        if urlparse(full_url).scheme not in ('http', 'https'):
+                            continue
                         clean = self.clean_url(full_url)
                         
                         if self.is_internal(full_url, base_domain) and clean not in self.visited:
@@ -101,6 +109,29 @@ class AssetMapper:
             t.join()
 
         return self.results, self.graph_data
+
+    def _extract_injection_points(self, soup, current_url, base_domain):
+        with self.lock:
+            for a in soup.find_all('a', href=True):
+                href = urljoin(current_url, a['href']).split('#')[0]
+                parsed = urlparse(href)
+                if parsed.query and parsed.scheme in ('http', 'https') and self.is_internal(href, base_domain) \
+                        and href not in self.results["param_urls"] and len(self.results["param_urls"]) < 30:
+                    self.results["param_urls"].append(href)
+            for form in soup.find_all('form'):
+                if (form.get('method') or 'get').lower() != 'get' or len(self.results["forms"]) >= 10:
+                    continue
+                action = urljoin(current_url, form.get('action') or current_url).split('#')[0]
+                if not self.is_internal(action, base_domain):
+                    continue
+                params = {}
+                for inp in form.find_all(['input', 'textarea', 'select']):
+                    kind = (inp.get('type') or 'text').lower()
+                    if inp.get('name') and kind not in ('submit', 'button', 'image', 'file', 'password', 'hidden'):
+                        params[inp['name']] = inp.get('value') or 'test'
+                entry = {"url": action, "params": params}
+                if params and entry not in self.results["forms"]:
+                    self.results["forms"].append(entry)
 
     def _extract_assets(self, soup, current_url, base_domain):
         # Scripts

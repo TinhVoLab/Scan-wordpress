@@ -163,6 +163,7 @@ def public_summary(results: dict) -> dict:
         "total_findings": len(security),
         "top_findings": [{"title": f.get("title"), "severity": f.get("severity")} for f in top],
         "seo_score": results.get("seo", {}).get("score"),
+        "seo_grade": results.get("seo", {}).get("grade"),
         "header_score": f"{headers.get('header_score', 0)}/{headers.get('max_score', 0)}",
         "tls_valid": bool(results.get("ssl", {}).get("certificate_valid")),
     }

@@ -62,13 +62,22 @@ describe('analyze', () => {
 
   it('merges different signals of the same issue at the worst severity', () => {
     const a = analyze({ findings: [
-      f('Inline Event Handlers Detected', 'medium', 'Cross-Site Scripting (XSS)', 'onclick'),
-      f('Potential DOM-based XSS', 'high', 'Cross-Site Scripting (XSS)', 'innerHTML'),
+      f('Reflected XSS Possible (Script Context)', 'medium', 'Cross-Site Scripting (XSS)', 'GET /?q='),
+      f('Reflected XSS Confirmed', 'high', 'Cross-Site Scripting (XSS)', 'GET /search?s='),
     ] }, null);
     expect(a.groups).toHaveLength(1);
     expect(a.groups[0].severity).toBe('high');
     expect(a.groups[0].bucket).toBe(0);
-    expect(a.groups[0].evidences).toEqual(['onclick', 'innerHTML']);
+    expect(a.groups[0].evidences).toEqual(['GET /?q=', 'GET /search?s=']);
+  });
+
+  it('keeps unconfirmed script patterns separate from confirmed XSS', () => {
+    const a = analyze({ findings: [
+      f('Script Patterns Need Manual Review', 'info', 'Cross-Site Scripting (XSS)', 'eval'),
+      f('Reflected XSS Confirmed', 'high', 'Cross-Site Scripting (XSS)', 'GET /search?s='),
+    ] }, null);
+    expect(a.groups).toHaveLength(2);
+    expect(a.groups.find((g) => g.title.startsWith('Script')).severity).toBe('info');
   });
 
   it('caps the overall grade and reports why', () => {
