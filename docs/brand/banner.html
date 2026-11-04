@@ -1,0 +1,104 @@
+<!doctype html>
+<!-- README banner source. Render: node docs/brand/render-banner.js (writes docs/brand/banner.png) -->
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<link rel="stylesheet" href="../../frontend/node_modules/@fontsource/be-vietnam-pro/400.css">
+<link rel="stylesheet" href="../../frontend/node_modules/@fontsource/be-vietnam-pro/600.css">
+<link rel="stylesheet" href="../../frontend/node_modules/@fontsource/be-vietnam-pro/800.css">
+<link rel="stylesheet" href="../../frontend/node_modules/@fontsource/jetbrains-mono/400.css">
+<style>
+  :root {
+    --navy: oklch(0.23 0.07 262);
+    --navy-tone: oklch(0.275 0.08 262);
+    --blue: oklch(0.55 0.23 262);
+    --lime: oklch(0.92 0.21 125);
+    --paper: oklch(0.995 0.002 262);
+    --tint: oklch(0.972 0.006 262);
+    --rule: oklch(0.905 0.008 262);
+    --ink: oklch(0.25 0.03 262);
+    --ink-2: oklch(0.46 0.02 262);
+    --ink-3: oklch(0.62 0.015 262);
+    --on-navy: oklch(0.97 0.01 262);
+    --on-navy-2: oklch(0.78 0.03 262);
+    --on-navy-rule: oklch(0.97 0.01 262 / .16);
+    --sev-critical: oklch(0.52 0.19 25);
+    --sev-high: oklch(0.64 0.17 48);
+    --sev-medium: oklch(0.76 0.14 82);
+    --sev-low: oklch(0.62 0.12 152);
+    --mono: "JetBrains Mono", Menlo, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 1280px; height: 400px; overflow: hidden; }
+  body {
+    position: relative; background: var(--navy); color: var(--on-navy);
+    font-family: "Be Vietnam Pro", sans-serif; -webkit-font-smoothing: antialiased;
+  }
+  .mark { position: absolute; right: 150px; top: -46px; height: 492px; fill: var(--navy-tone); }
+  .left { position: absolute; left: 64px; top: 52px; bottom: 44px; width: 600px;
+          display: flex; flex-direction: column; }
+  .logo { height: 30px; align-self: flex-start; }
+  .main { margin-top: auto; margin-bottom: auto; }
+  .eyebrow { color: var(--lime); font-size: 13px; font-weight: 600; letter-spacing: .18em; text-transform: uppercase; }
+  .word { font-size: 96px; font-weight: 800; letter-spacing: -.035em; line-height: 1; margin-top: 14px; }
+  .lede { color: var(--on-navy-2); font-size: 19px; line-height: 1.5; margin-top: 16px; max-width: 560px; }
+  .meta { border-top: 1px solid var(--on-navy-rule); padding-top: 14px; display: flex; gap: 28px;
+          font-family: var(--mono); font-size: 12px; color: var(--on-navy-2); letter-spacing: .02em; }
+  .meta b { color: var(--on-navy); font-weight: 400; }
+
+  /* Excerpt of the client PDF: the deliverable is the product */
+  .sheet { position: absolute; right: 72px; top: 52px; width: 392px; height: 296px; background: var(--paper);
+           color: var(--ink); border-radius: 3px; padding: 22px 24px;
+           box-shadow: 0 1px 0 oklch(0.2 0.06 262 / .4), 0 24px 48px oklch(0.12 0.05 262 / .45); }
+  .sheet-head { display: flex; justify-content: space-between; align-items: baseline;
+                font-size: 10px; letter-spacing: .14em; text-transform: uppercase; color: var(--ink-3); font-weight: 600; }
+  .sheet-head .ref { font-family: var(--mono); letter-spacing: 0; text-transform: none; font-weight: 400; color: var(--blue); }
+  .verdict { display: flex; gap: 18px; align-items: center; margin-top: 14px; padding-bottom: 14px; border-bottom: 1px solid var(--rule); }
+  .grade { width: 64px; height: 64px; border: 2px solid var(--ink); display: grid; place-items: center;
+           font-size: 40px; font-weight: 800; letter-spacing: -.03em; }
+  .verdict-text { font-size: 12px; line-height: 1.45; color: var(--ink-2); }
+  .verdict-text strong { display: block; font-size: 15px; color: var(--ink); font-weight: 700; margin-bottom: 2px; }
+  .rows { margin-top: 12px; display: grid; gap: 8px; }
+  .row { display: grid; grid-template-columns: 92px 1fr 18px; align-items: center; gap: 12px; font-size: 11.5px; }
+  .row span:first-child { color: var(--ink-2); }
+  .track { height: 6px; background: var(--tint); border-radius: 1px; }
+  .bar { height: 6px; border-radius: 1px; }
+  .row .n { font-family: var(--mono); font-size: 11px; text-align: right; color: var(--ink); }
+  .first { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--rule); font-size: 11px; color: var(--ink-2);
+           display: flex; gap: 10px; }
+  .first .ref { font-family: var(--mono); color: var(--blue); }
+</style>
+</head>
+<body>
+  <svg class="mark" viewBox="0 0 360 412" aria-hidden="true">
+    <polygon points="0,18 262,206 0,394 0,282 90,206 0,130" />
+    <polygon points="196,128 360,4 360,126 276,190" />
+    <polygon points="196,284 276,222 360,286 360,408" />
+  </svg>
+
+  <div class="left">
+    <img class="logo" src="../../frontend/src/assets/xdmaic-logo-white.webp" alt="X-DMAIC">
+    <div class="main">
+      <div class="eyebrow">Đánh giá bảo mật website</div>
+      <div class="word">XD-Scan</div>
+      <p class="lede">Quét bảo mật và SEO có ủy quyền, xuất báo cáo PDF tiếng Việt chuẩn kiểm toán cho doanh nghiệp.</p>
+    </div>
+    <div class="meta"><span><b>OWASP</b> Top 10</span><span><b>CWE</b> · CVSS 3.1</span><span><b>WordPress</b> CVE</span><span><b>Core Web</b> Vitals</span></div>
+  </div>
+
+  <div class="sheet">
+    <div class="sheet-head"><span>Tóm tắt điều hành</span><span class="ref">shop-mau.vn</span></div>
+    <div class="verdict">
+      <div class="grade">C</div>
+      <div class="verdict-text"><strong>Rủi ro trung bình</strong>Cần xử lý trong 30 ngày.<br>Hạng bị giới hạn do còn vấn đề mức cao.</div>
+    </div>
+    <div class="rows">
+      <div class="row"><span>Nghiêm trọng</span><div class="track"></div><span class="n">0</span></div>
+      <div class="row"><span>Cao</span><div class="track"><div class="bar" style="width:22%;background:var(--sev-high)"></div></div><span class="n">2</span></div>
+      <div class="row"><span>Trung bình</span><div class="track"><div class="bar" style="width:56%;background:var(--sev-medium)"></div></div><span class="n">5</span></div>
+      <div class="row"><span>Thấp</span><div class="track"><div class="bar" style="width:33%;background:var(--sev-low)"></div></div><span class="n">3</span></div>
+    </div>
+    <div class="first"><span class="ref">XD-01</span><span>Bật HSTS và CSP · Hosting · 30 phút</span></div>
+  </div>
+</body>
+</html>
