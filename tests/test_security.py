@@ -6,7 +6,6 @@ from unittest import mock
 
 os.environ.setdefault("SCAN_API_KEY", "k" * 32)
 os.environ["RATE_LIMIT_PER_HOUR"] = "5"
-os.environ["ALLOWED_EMAILS"] = "owner@x-dmaic.com"
 os.environ["ALLOWED_EMAIL_DOMAINS"] = "team.example"
 
 import websec_auditor
@@ -101,22 +100,12 @@ class TestBackendAccessControl(unittest.TestCase):
     def test_wrong_and_legacy_keys_rejected(self):
         for token in [None, "", "tinhvo_premium_2026", "k" * 31]:
             self.assertIn("Unauthorized", self.ws({"url": "example.com", "mode": "full", "token": token})["message"])
-        # Invalid credentials are rejected, never silently downgraded to a public scan
-        self.assertIn("Unauthorized", self.ws({"url": "example.com", "token": "wrong"})["message"])
 
-    def test_public_passive_scan_allowed_without_credentials(self):
-        with self.client.websocket_connect("/ws/scan", headers={"origin": "file://"}) as ws:
-            ws.send_text(json.dumps({"url": "http://169.254.169.254", "consent": True}))
-            msgs = [ws.receive_json()]
-            while msgs[-1]["type"] == "log":
-                msgs.append(ws.receive_json())
-        # Reached the engine (passive mode) and the SSRF guard stopped it
-        self.assertTrue(any("passive" in m.get("message", "") or "Security" in m.get("message", "") for m in msgs))
-        self.assertEqual(msgs[-1]["type"], "error")
-
-    def test_public_scan_requires_consent(self):
-        for extra in [{}, {"consent": "yes"}, {"consent": False}]:
-            self.assertIn("Consent required", self.ws({"url": "example.com", **extra})["message"])
+    def test_every_scan_needs_the_key(self):
+        # No anonymous access of any kind: passive scans, legacy web credentials and consent flags are refused
+        for payload in [{"url": "example.com"}, {"url": "example.com", "consent": True},
+                        {"url": "example.com", "id_token": "eyJhbGciOiJub25lIn0.e30."}]:
+            self.assertIn("Unauthorized", self.ws(payload)["message"])
 
     def test_full_scan_requires_written_authorization(self):
         key = self.main.SCAN_API_KEY
@@ -139,25 +128,6 @@ class TestBackendAccessControl(unittest.TestCase):
         self.assertEqual(entries[-1]["event"], "scan_start")
         self.assertEqual(entries[-1]["authorization"], "Phiếu đăng ký #4521")
         self.assertEqual((entries[-1]["mode"], entries[-1]["principal"]), ("full", "api-key"))
-
-    def test_app_check_enforced_for_public(self):
-        with mock.patch.object(self.main, "APP_CHECK_REQUIRED", True):
-            self.assertIn("Verification failed", self.ws({"url": "example.com"})["message"])
-            self.assertIn("Verification failed", self.ws({"url": "example.com", "app_check": "forged"})["message"])
-
-    def test_public_quotas(self):
-        self.main._daily.update(day=None)
-        with mock.patch.object(self.main, "PER_TARGET_DAILY_LIMIT", 2), \
-             mock.patch.object(self.main, "PUBLIC_DAILY_SCAN_LIMIT", 3):
-            self.assertIsNone(self.main.consume_public_quota("victim.com"))
-            self.assertIsNone(self.main.consume_public_quota("https://VICTIM.com/a"))
-            self.assertIn("this website", self.main.consume_public_quota("victim.com/b").lower())
-            self.assertIsNone(self.main.consume_public_quota("other.com"))
-            self.assertIn("capacity", self.main.consume_public_quota("third.com"))
-        self.main._daily.update(day=None)
-
-    def test_forged_id_token_rejected(self):
-        self.assertIn("Unauthorized", self.ws({"url": "example.com", "id_token": "eyJhbGciOiJub25lIn0.e30."})["message"])
 
     def test_foreign_origin_rejected(self):
         for origin in ["https://evil.web.app", "https://attacker.com", "http://localhost.evil.com"]:
@@ -218,65 +188,6 @@ class TestPassiveMode(unittest.TestCase):
         self.assertIn("Active tests", res["report_security"])
         self.assertIn("NOT TESTED", res["report_compliance"])
         self.assertNotIn("Polyglot", json.dumps(res["findings"]))
-
-
-class TestPublicSummary(unittest.TestCase):
-    def test_summary_hides_report_and_remediation(self):
-        from backend.main import public_summary
-        full = {
-            "target": "https://shop.example/", "domain": "shop.example", "scan_mode": "passive",
-            "findings": [
-                {"title": "Missing CSP", "severity": "medium", "category": "Headers", "remediation": "SECRET-FIX-1"},
-                {"title": "Weak TLS", "severity": "high", "category": "SSL/TLS", "remediation": "SECRET-FIX-2"},
-                {"title": "No meta description", "severity": "low", "category": "SEO", "remediation": "x"},
-            ],
-            "headers": {"header_score": 3, "max_score": 10}, "seo": {"score": 72},
-            "ssl": {"certificate_valid": True},
-            "report_security": "FULL REPORT", "report_full": "FULL", "asset_map": {"pages": []},
-        }
-        out = public_summary(full)
-        dumped = json.dumps(out)
-        self.assertTrue(out["summary_only"])
-        self.assertNotIn("SECRET-FIX", dumped)
-        self.assertNotIn("FULL", dumped)
-        self.assertNotIn("asset_map", out)
-        # Only areas, never vulnerability titles, for a site the visitor has not proven they own
-        self.assertNotIn("Weak TLS", dumped)
-        self.assertNotIn("top_findings", out)
-        self.assertEqual(out["top_areas"][0], {"category": "SSL/TLS", "severity": "high", "count": 1})
-        self.assertEqual(out["total_findings"], 2)                       # SEO excluded
-        self.assertEqual(out["risk_rating"], "HIGH")
-        self.assertEqual(out["header_score"], "3/10")
-
-
-class TestFirebaseAuth(unittest.TestCase):
-    ISS = "https://securetoken.google.com/xd-audit"
-
-    def verify(self, claims):
-        from backend import main
-        with mock.patch("google.oauth2.id_token.verify_firebase_token", return_value=claims):
-            return main.verify_firebase_user("tok")
-
-    def test_allowlisted_users_accepted(self):
-        self.assertEqual(self.verify({"iss": self.ISS, "email": "Owner@x-dmaic.com", "email_verified": True}),
-                         "owner@x-dmaic.com")
-        self.assertEqual(self.verify({"iss": self.ISS, "email": "a@team.example", "email_verified": True}),
-                         "a@team.example")
-
-    def test_rejections(self):
-        cases = [
-            {"iss": self.ISS, "email": "stranger@gmail.com", "email_verified": True},       # not allowlisted
-            {"iss": self.ISS, "email": "owner@x-dmaic.com", "email_verified": False},       # unverified email
-            {"iss": "https://securetoken.google.com/xd-short", "email": "owner@x-dmaic.com",
-             "email_verified": True},                                                       # other project
-            {"iss": self.ISS, "email": "x@evilteam.example", "email_verified": True},       # suffix trick
-        ]
-        for claims in cases:
-            self.assertIsNone(self.verify(claims), claims)
-
-    def test_invalid_token_signature(self):
-        from backend import main
-        self.assertIsNone(main.verify_firebase_user("not-a-jwt"))
 
 
 if __name__ == "__main__":

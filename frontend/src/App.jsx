@@ -2,87 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Terminal, FileText, ChevronLeft, Download } from 'lucide-react';
-import { areaNameOf } from './report/areas';
 import './index.css';
-
-// Visitors who want the full report register on x-dmaic.com; the register page reads
-// ?ref=xdscan&website=&ctx= and attaches the scan summary to the CRM lead (wa_crm_context).
-const LEAD_URL = import.meta.env.VITE_LEAD_URL || 'https://x-dmaic.com/register/';
-const SEVERITY_COLORS = {
-  critical: 'var(--terminal-red)',
-  high: 'var(--terminal-red)',
-  medium: 'var(--terminal-yellow)',
-  low: 'var(--terminal-green)',
-  info: '#888',
-};
-
-const buildLeadUrl = (r) => {
-  const c = r.severity_counts || {};
-  const ctx = [
-    `XD-Scan ${new Date().toISOString().slice(0, 10)}`,
-    r.domain,
-    `Risk ${r.risk_rating}`,
-    `${c.critical || 0} critical/${c.high || 0} high/${c.medium || 0} medium/${c.low || 0} low`,
-    `SEO ${r.seo_score ?? '-'}/100${r.seo_grade ? ` (${r.seo_grade})` : ''}`,
-    `Headers ${r.header_score}`,
-    ...(r.top_areas || []).map((a) => `${areaNameOf(a.category)} (${a.count})`),
-  ].join(' | ').slice(0, 480);
-  const url = new URL(LEAD_URL);
-  url.searchParams.set('ref', 'xdscan');
-  url.searchParams.set('website', r.target || '');
-  url.searchParams.set('ctx', ctx);
-  return url.toString();
-};
-
-function LeadTeaser({ results }) {
-  const c = results.severity_counts || {};
-  return (
-    <div className="results-grid">
-      <div className="stat-card">
-        <span className="stat-title">Mức rủi ro bảo mật</span>
-        <div style={{ fontSize: '18px', color: SEVERITY_COLORS[results.risk_rating?.toLowerCase()] || 'var(--terminal-green)' }}>
-          {results.risk_rating}
-        </div>
-        <div style={{ fontSize: '12px', color: '#888' }}>
-          {c.critical || 0} nghiêm trọng · {c.high || 0} cao · {c.medium || 0} trung bình · {c.low || 0} thấp
-        </div>
-      </div>
-      <div className="stat-card">
-        <span className="stat-title">Chỉ số nhanh</span>
-        <div style={{ fontSize: '13px', lineHeight: '1.8' }}>
-          SSL/TLS: {results.tls_valid ? 'Hợp lệ' : 'Có vấn đề'}<br />
-          Security headers: {results.header_score}<br />
-          SEO: {results.seo_score ?? '-'}/100{results.seo_grade ? ` (hạng ${results.seo_grade})` : ''}
-        </div>
-      </div>
-      <div className="stat-card">
-        <span className="stat-title">Nhóm cần chú ý</span>
-        {(results.top_areas || []).map((a, i) => (
-          <div key={i} style={{ fontSize: '12px', margin: '4px 0' }}>
-            <span style={{ color: SEVERITY_COLORS[a.severity] || '#888' }}>[{(a.severity || '').toUpperCase()}]</span> {areaNameOf(a.category)}: {a.count} vấn đề
-          </div>
-        ))}
-        {results.total_findings > 0 && (
-          <div style={{ fontSize: '12px', color: '#888' }}>
-            Chi tiết từng lỗi chỉ gửi cho chủ website sau khi xác minh.
-          </div>
-        )}
-      </div>
-      <div className="stat-card">
-        <span className="stat-title">Báo cáo đầy đủ</span>
-        <div style={{ fontSize: '12px', color: '#888', marginBottom: '8px' }}>
-          Chi tiết từng lỗi, mức độ ảnh hưởng và hướng dẫn khắc phục, do chuyên gia X-DMAIC gửi bạn miễn phí.
-        </div>
-        <a className="action-btn" href={buildLeadUrl(results)} target="_blank" rel="noopener noreferrer">
-          NHẬN BÁO CÁO & TƯ VẤN MIỄN PHÍ
-        </a>
-        <div style={{ fontSize: '11px', color: '#666', marginTop: '8px' }}>
-          Kiểm tra thụ động: chỉ phân tích thông tin công khai, không tấn công thử website.
-        </div>
-      </div>
-    </div>
-  );
-}
 
 function App() {
   const [logs, setLogs] = useState([
@@ -95,10 +15,9 @@ function App() {
   const [results, setResults] = useState(null);
   const [view, setView] = useState('terminal'); // 'terminal', 'security', 'seo', 'full', 'inventory', 'compliance'
   const scrollRef = useRef(null);
-  const fullResults = results && !results.summary_only;
   const [exportForm, setExportForm] = useState(null); // null = dialog closed
   const [exporting, setExporting] = useState(false);
-  // Scan waiting for the operator's authorization reference (full) or the visitor's consent (passive)
+  // Scan waiting for the operator's written authorization reference
   const [pending, setPending] = useState(null);
   const lastAuthorization = useRef('');
   const ws = useRef(null);
@@ -113,7 +32,7 @@ function App() {
     setLogs(prev => [...prev, { type: level, message }]);
   };
 
-  const connectWS = (url, config, consent, retries = 3) => {
+  const connectWS = (url, config, extra, retries = 3) => {
     return new Promise((resolve, reject) => {
       const attempt = (n) => {
         const sock = new WebSocket(config.wsUrl);
@@ -133,9 +52,7 @@ function App() {
             url,
             mode: config.mode,
             token: config.token,
-            id_token: config.idToken,
-            app_check: config.appCheck,
-            ...consent,
+            ...extra,
           }));
           resolve(sock);
         };
@@ -154,111 +71,57 @@ function App() {
     });
   };
 
-  // Web users sign in with Google (`/login`); the backend verifies the Firebase ID token.
-  // `/key <value>` remains as an operator fallback, kept only for this tab session.
-  // Never hardcode keys: anything in the bundle is public.
-  // Firebase is loaded lazily so the desktop build never pulls it in.
-  const firebase = () => import('./firebase');
-  const KEY_STORAGE = 'xdscan_access_key';
-  const getStoredKey = () => {
-    try { return sessionStorage.getItem(KEY_STORAGE) || ''; } catch { return ''; }
-  };
-  const storeKey = (value) => {
-    try { sessionStorage.setItem(KEY_STORAGE, value); } catch { /* storage unavailable */ }
-  };
-
-  const getConfig = async () => ({ ...(await getEndpoint()), ...(await getCredentials()) });
-
-  const getCredentials = async () => {
-    // Desktop: the endpoint config already carries the per-launch token
-    if (window.backend) return { mode: 'full' };
-    const token = getStoredKey();
-    let idToken = '';
-    let appCheck = '';
-    try {
-      const fb = await firebase();
-      idToken = await fb.getIdToken().catch(() => '');
-      appCheck = await fb.getAppCheckToken().catch(() => '');
-    } catch { /* Firebase SDK unreachable */ }
-    // Team (key or sign-in) gets the full scan; visitors get the free passive scan
-    return { token, idToken, appCheck, mode: token || idToken ? 'full' : 'passive' };
-  };
-
-  const getEndpoint = async () => {
-    // 1. Electron Desktop Environment (random per-launch token from main process)
-    if (window.backend) {
-      return window.backend.getConfig();
+  // Desktop only: the Electron main process hands over the local backend URL and a per-launch
+  // token. `npm run dev` in a browser talks to a locally started backend (VITE_SCAN_API_KEY).
+  const getConfig = async () => {
+    if (window.backend) return { ...(await window.backend.getConfig()), mode: 'full' };
+    if (import.meta.env.DEV) {
+      return { wsUrl: 'ws://127.0.0.1:8000/ws/scan', token: import.meta.env.VITE_SCAN_API_KEY || '', mode: 'full' };
     }
-
-    const host = window.location.host;
-
-    // 2. Local Vite Development (localhost / 127.0.0.1)
-    if (host.includes('localhost') || host.includes('127.0.0.1')) {
-      return { wsUrl: 'ws://127.0.0.1:8000/ws/scan' };
-    }
-
-    // 3. Cloud Production (Direct to Cloud Run URL or fallback to host)
-    const envBackend = import.meta.env.VITE_BACKEND_URL || window.BACKEND_URL;
-    if (envBackend) {
-      const cleanUrl = envBackend.replace(/^http/, 'ws').replace(/\/+$/, '');
-      const wsUrl = cleanUrl.endsWith('/ws/scan') ? cleanUrl : `${cleanUrl}/ws/scan`;
-      return { wsUrl };
-    }
-
-    const wsProto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-    return { wsUrl: `${wsProto}//${host}/ws/scan` };
+    throw new Error('XD-Scan chỉ chạy trong ứng dụng desktop.');
   };
 
-  // Nothing is sent to the target before the operator gives an authorization reference
-  // (full scan) or the visitor confirms they may check the site (free passive check)
+  // Nothing is sent to the target before the operator gives the site owner's written authorization
   const requestScan = async (url) => {
     if (!url) return;
-    const config = await getConfig();
-    if (config.mode === 'full') {
-      setPending({ url, config, step: 'authorization' });
-      addLog('WARN', `Quét đầy đủ gửi request kiểm thử tới ${url}. Nhập căn cứ ủy quyền bằng văn bản của chủ website (mã phiếu đăng ký, số hợp đồng), hoặc "huỷ".`);
-    } else {
-      setPending({ url, config, step: 'consent' });
-      addLog('WARN', `Bạn là chủ sở hữu hoặc được ủy quyền kiểm tra ${url}? Gõ "c" để xác nhận, "k" để huỷ.`);
+    let config;
+    try {
+      config = await getConfig();
+    } catch (err) {
+      addLog('CRIT', err.message);
+      return;
     }
+    setPending({ url, config });
+    addLog('WARN', `Quét đầy đủ gửi request kiểm thử tới ${url}. Nhập căn cứ ủy quyền bằng văn bản của chủ website (mã phiếu đăng ký, số hợp đồng), hoặc "huỷ".`);
   };
 
   const answerPending = (answer) => {
-    const { url, config, step } = pending;
+    const { url, config } = pending;
     const value = answer.trim();
-    if (/^(huỷ|hủy|huy|cancel|k|không|khong|n|no)$/i.test(value)) {
+    if (/^(huỷ|hủy|huy|cancel)$/i.test(value)) {
       setPending(null);
       addLog('INFO', 'Đã huỷ lượt quét.');
       return;
     }
-    if (step === 'authorization') {
-      if (value.length < 3 || value.length > 200) {
-        addLog('WARN', 'Căn cứ ủy quyền cần từ 3 đến 200 ký tự.');
-        return;
-      }
-      setPending(null);
-      lastAuthorization.current = value;
-      addLog('PASS', `Căn cứ ủy quyền: ${value}`);
-      startScan(url, config, { authorization: { confirmed: true, reference: value } });
-    } else if (/^(c|có|co|y|yes)$/i.test(value)) {
-      setPending(null);
-      startScan(url, config, { consent: true });
-    } else {
-      addLog('WARN', 'Gõ "c" để xác nhận hoặc "k" để huỷ.');
+    if (value.length < 3 || value.length > 200) {
+      addLog('WARN', 'Căn cứ ủy quyền cần từ 3 đến 200 ký tự.');
+      return;
     }
+    setPending(null);
+    lastAuthorization.current = value;
+    addLog('PASS', `Căn cứ ủy quyền: ${value}`);
+    startScan(url, config, { authorization: { confirmed: true, reference: value } });
   };
 
-  const startScan = async (url, config, consent) => {
+  const startScan = async (url, config, extra) => {
     setIsScanning(true);
     setScanProgress(0);
     setResults(null);
     setView('terminal');
-    addLog('SCAN', config.mode === 'passive'
-      ? `Initiating free passive security check for: ${url}...`
-      : `Initiating full security scan for: ${url}...`);
+    addLog('SCAN', `Initiating full security scan for: ${url}...`);
 
     try {
-      ws.current = await connectWS(url, config, consent);
+      ws.current = await connectWS(url, config, extra);
       let finished = false;
 
       ws.current.onmessage = (event) => {
@@ -306,14 +169,6 @@ function App() {
     }
     if (e.key === 'Enter' && !isScanning) {
       const url = input.trim();
-      if (url === '/login') {
-        setInput('');
-        firebase()
-          .then(({ login }) => login())
-          .then((user) => addLog('PASS', `Signed in as ${user.email}`))
-          .catch((err) => addLog('CRIT', `Sign-in failed: ${err.code || err.message}`));
-        return;
-      }
       if (url.startsWith('/pagespeed')) {
         const key = url.slice(10).trim();
         setInput('');
@@ -326,26 +181,6 @@ function App() {
             .then(() => addLog('PASS', 'Đã lưu PageSpeed API key. Lần quét tới sẽ đo Core Web Vitals.'))
             .catch(() => addLog('CRIT', 'Không lưu được PageSpeed API key.'));
         }
-        return;
-      }
-      if (url === '/logout') {
-        setInput('');
-        storeKey('');
-        firebase()
-          .then(({ logout }) => logout())
-          .then(() => addLog('INFO', 'Signed out.'))
-          .catch(() => addLog('WARN', 'Sign-out failed.'));
-        return;
-      }
-      if (url.startsWith('/key')) {
-        const key = url.slice(4).trim();
-        if (key) {
-          storeKey(key);
-          addLog('PASS', 'Access key saved for this session.');
-        } else {
-          addLog('WARN', 'Usage: /key <your-access-key>');
-        }
-        setInput('');
         return;
       }
       if (url) {
@@ -521,7 +356,7 @@ function App() {
         >
           <Terminal size={14} /> TERMINAL
         </button>
-        {fullResults && (
+        {results && (
           <button 
             className={`nav-btn ${view === 'security' ? 'active' : ''}`}
             onClick={() => setView('security')}
@@ -529,7 +364,7 @@ function App() {
             <FileText size={14} /> SECURITY AUDIT
           </button>
         )}
-        {fullResults && (
+        {results && (
           <button 
             className={`nav-btn ${view === 'compliance' ? 'active' : ''}`}
             onClick={() => setView('compliance')}
@@ -537,7 +372,7 @@ function App() {
             <FileText size={14} /> COMPLIANCE
           </button>
         )}
-        {fullResults && (
+        {results && (
           <button 
             className={`nav-btn ${view === 'inventory' ? 'active' : ''}`}
             onClick={() => setView('inventory')}
@@ -545,7 +380,7 @@ function App() {
             <FileText size={14} /> ASSETS
           </button>
         )}
-        {fullResults && (
+        {results && (
           <button 
             className={`nav-btn ${view === 'seo' ? 'active' : ''}`}
             onClick={() => setView('seo')}
@@ -553,7 +388,7 @@ function App() {
             <FileText size={14} /> SEO AUDIT
           </button>
         )}
-        {fullResults && (
+        {results && (
           <button 
             className={`nav-btn ${view === 'full' ? 'active' : ''}`}
             onClick={() => { setView('full'); }}
@@ -573,9 +408,8 @@ function App() {
               </div>
             ))}
             
-            {results?.summary_only && <LeadTeaser results={results} />}
 
-            {fullResults && (
+            {results && (
               <div className="results-grid">
                 <div className="stat-card">
                   <span className="stat-title">Security Risk</span>
@@ -786,8 +620,7 @@ function App() {
             autoFocus
             aria-label="Lệnh hoặc tên miền cần kiểm tra"
             placeholder={isScanning ? "Scanning in progress..."
-              : pending?.step === 'authorization' ? 'Căn cứ ủy quyền (vd: Phiếu đăng ký #4521) hoặc "huỷ"'
-              : pending ? 'c = xác nhận, k = huỷ'
+              : pending ? 'Căn cứ ủy quyền (vd: Phiếu đăng ký #4521) hoặc "huỷ"'
               : "Enter domain (e.g. google.com)"}
           />
           {!isScanning && <span className="blinking-cursor"></span>}

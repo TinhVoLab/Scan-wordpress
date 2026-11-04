@@ -1,4 +1,4 @@
-// Security report areas; shared by the PDF analysis and the public teaser
+// Security report areas used by the PDF analysis
 export const AREAS = [
   { id: 'tls', name: 'Mã hoá kết nối & chứng chỉ', categories: ['Transport Layer Security'] },
   { id: 'headers', name: 'Cấu hình bảo mật trình duyệt', categories: ['Security Headers'] },
@@ -8,7 +8,3 @@ export const AREAS = [
   // Only scored when WordPress components were actually inventoried
   { id: 'components', name: 'Plugin, theme và mã nguồn WordPress', categories: ['Vulnerable Component'], requiresComponents: true },
 ];
-
-const OTHER = 'Cấu hình và vận hành khác';
-
-export const areaNameOf = (category) => AREAS.find((a) => a.categories.includes(category))?.name || OTHER;
