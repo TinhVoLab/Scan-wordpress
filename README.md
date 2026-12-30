@@ -60,7 +60,7 @@ Một lượt quét đầy đủ gồm 12 giai đoạn:
 - **File nhạy cảm:** nội dung phải khớp định dạng thật, ví dụ `.git/HEAD` phải chứa `ref:`.
 - **Mẫu JavaScript thông thường** chỉ được ghi là "cần rà soát", không bị gọi là lỗ hổng.
 
-**Xếp hạng trung thực.** Một vấn đề nghiêm trọng giới hạn hạng tối đa ở D, dù điểm trung bình cao đến đâu. Hạng mục chưa đo được thì không chấm điểm.
+**Xếp hạng trung thực.** Một vấn đề nghiêm trọng giới hạn hạng tối đa ở D, dù điểm trung bình cao đến đâu. Hạng mục chưa đo được thì ghi "Chưa đánh giá được" kèm lý do và không tính vào điểm. Nếu website chặn máy quét ngay từ đầu, ứng dụng dừng lại và không tạo báo cáo.
 
 **An toàn cho website khách hàng.**
 
@@ -75,13 +75,15 @@ Một lượt quét đầy đủ gồm 12 giai đoạn:
 
 1. Mở ứng dụng XD-Scan và nhập tên miền, ví dụ `shop-mau.vn`.
 2. Nhập **căn cứ ủy quyền bằng văn bản** của chủ website, ví dụ `Phiếu đăng ký #4521` hoặc số hợp đồng. Không có căn cứ, ứng dụng không gửi bất kỳ request nào tới website.
-3. Theo dõi 12 giai đoạn quét trong terminal.
+   Lần đầu sử dụng, ứng dụng hỏi thêm **họ tên người thực hiện** để ghi vào nhật ký.
+3. Theo dõi 12 giai đoạn quét trong terminal. Chọn **Dừng quét** để dừng bất cứ lúc nào; đóng cửa sổ cũng dừng lượt quét.
 4. Chọn **Xuất PDF bảo mật** hoặc **Xuất PDF SEO**, điền tên khách hàng và người lập báo cáo.
 
-Mỗi lượt quét được ghi vào nhật ký kiểm toán `scan-audit.jsonl` trong thư mục dữ liệu của ứng dụng: ai quét, website nào, lúc nào, theo căn cứ ủy quyền nào.
+Mỗi lượt quét được ghi vào nhật ký kiểm toán `scan-audit.jsonl` trong thư mục dữ liệu của ứng dụng: ai quét (họ tên tự khai và tài khoản máy tính), website nào, lúc nào, theo căn cứ ủy quyền nào, và kết thúc ra sao.
 
 | Lệnh | Tác dụng |
 |---|---|
+| `/nguoiquet <họ tên>` | Đổi người thực hiện được ghi vào nhật ký |
 | `/pagespeed <API key>` | Lưu khoá Google PageSpeed để đo Core Web Vitals |
 
 ## Kiến trúc
@@ -124,7 +126,7 @@ python -m pytest -q tests          # engine, API, độ chính xác phát hiện
 cd frontend && npm run lint && npm test
 ```
 
-**Đóng gói ứng dụng desktop:**
+**Đóng gói ứng dụng desktop** (số phiên bản lấy từ `desktop-app/package.json`, dùng chung cho giao diện và engine):
 
 ```bash
 pyinstaller xdscan-engine.spec                     # -> dist/xdscan-engine
@@ -143,6 +145,7 @@ backend/
   main.py                 API WebSocket: xác thực, ủy quyền, nhật ký kiểm toán, giới hạn tài nguyên
   seo_analyzer.py         Crawl SEO nhiều trang và Core Web Vitals
   wp_vulns.py             Đối chiếu plugin, theme WordPress với dữ liệu lỗ hổng
+  scan_control.py         Dừng quét, nhận diện trang chặn máy quét
   asset_mapper.py         Crawl cấu trúc site và tìm điểm nhập liệu
 frontend/src/
   App.jsx                 Giao diện terminal

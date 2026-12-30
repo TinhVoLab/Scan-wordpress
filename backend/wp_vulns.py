@@ -4,7 +4,8 @@ Components are discovered from the page HTML, their installed version is read fr
 copy shipped on the site (plugin readme.txt "Stable tag", theme style.css "Version"),
 and matched against WPVulnerability.net (free aggregate of CVE, Wordfence, Patchstack,
 WPScan data). A component whose version cannot be determined is listed but never
-reported as vulnerable, to avoid false positives.
+reported as vulnerable, to avoid false positives. A failed lookup is marked
+`checked: False`, so it is never presented as "no known vulnerabilities".
 
 Pure module: network access goes through the `fetch(url) -> (status, body)` callable
 the caller provides (the scanner's SSRF-guarded HTTP client).
@@ -25,7 +26,7 @@ Fetch = Callable[[str], Tuple[int, str]]
 _SEVERITY = {"c": "critical", "h": "high", "m": "medium", "l": "low", "n": "info",
              "critical": "critical", "high": "high", "medium": "medium", "low": "low", "none": "info"}
 _ORDER = ["critical", "high", "medium", "low", "info"]
-_cache: Dict[str, Tuple[float, Optional[dict]]] = {}
+_cache: Dict[str, Tuple[float, dict]] = {}
 
 
 def parse_version(v: str) -> Tuple[int, ...]:
@@ -84,6 +85,8 @@ def installed_version(kind: str, slug: str, base_url: str, body: str, fetch: Fet
 
 
 def lookup(kind: str, slug: str, fetch: Fetch) -> Optional[dict]:
+    """The service's record (also returned for components it does not know, with no
+    vulnerabilities), or None when the lookup failed. Failures are not cached."""
     key = f"{kind}/{slug}"
     hit = _cache.get(key)
     if hit and time.time() - hit[0] < CACHE_TTL:
@@ -95,8 +98,9 @@ def lookup(kind: str, slug: str, fetch: Fetch) -> Optional[dict]:
             payload = json.loads(text)
             if not payload.get("error"):
                 data = payload.get("data") or None
-        except ValueError:
+        except (ValueError, AttributeError):
             data = None
+    if data:
         _cache[key] = (time.time(), data)
     return data
 
@@ -126,7 +130,7 @@ def _vuln_summary(v: dict) -> dict:
 def assess(kind: str, slug: str, version: Optional[str], fetch: Fetch) -> dict:
     data = lookup(kind, slug, fetch)
     comp = {"kind": kind, "slug": slug, "name": (data or {}).get("name") or slug, "version": version,
-            "vulnerabilities": [], "severity": None, "fixed_in": None, "closed": bool((data or {}).get("closed"))}
+            "checked": bool(data and version), "vulnerabilities": [], "severity": None, "fixed_in": None, "closed": bool((data or {}).get("closed"))}
     if not data or not version:
         return comp
     # Core lookups are per exact version, so every returned record applies (no range operator)

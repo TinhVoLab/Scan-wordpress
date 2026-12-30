@@ -1,12 +1,16 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Terminal, FileText, ChevronLeft, Download } from 'lucide-react';
+import { analyze, NO_GRADE } from './report/analyze';
 import './index.css';
+
+const OPERATOR_KEY = 'xdscan_operator';
+const GRADE_COLOR = { A: 'green', B: 'green', C: 'yellow', D: 'red', F: 'red' };
 
 function App() {
   const [logs, setLogs] = useState([
-    { type: 'INFO', message: 'XD-Scan Industrial Terminal v2.1.0' },
+    { type: 'INFO', message: `XD-Scan Industrial Terminal v${__APP_VERSION__}` },
     { type: 'INFO', message: 'Ready for Authorized Security & SEO Audit.' }
   ]);
   const [input, setInput] = useState('');
@@ -17,7 +21,12 @@ function App() {
   const scrollRef = useRef(null);
   const [exportForm, setExportForm] = useState(null); // null = dialog closed
   const [exporting, setExporting] = useState(false);
-  // Scan waiting for the operator's written authorization reference
+  const [stopping, setStopping] = useState(false);
+  const [operator, setOperator] = useState(() => {
+    try { return localStorage.getItem(OPERATOR_KEY) || ''; } catch { return ''; }
+  });
+  const analysis = useMemo(() => (results ? analyze(results, null) : null), [results]);
+  // Scan waiting for the operator's name (first use) and the written authorization reference
   const [pending, setPending] = useState(null);
   const lastAuthorization = useRef('');
   const ws = useRef(null);
@@ -92,7 +101,24 @@ function App() {
       return;
     }
     setPending({ url, config });
+    if (operator) askAuthorization(url, operator);
+    else addLog('WARN', 'Nhập họ tên người thực hiện để ghi vào nhật ký quét, hoặc "huỷ".');
+  };
+
+  const askAuthorization = (url, name) => {
+    addLog('INFO', `Người thực hiện: ${name}. Không đúng? Nhập "huỷ" rồi dùng lệnh /nguoiquet <họ tên>.`);
     addLog('WARN', `Quét đầy đủ gửi request kiểm thử tới ${url}. Nhập căn cứ ủy quyền bằng văn bản của chủ website (mã phiếu đăng ký, số hợp đồng), hoặc "huỷ".`);
+  };
+
+  const saveOperator = (value) => {
+    const name = value.trim().replace(/\s+/g, ' ');
+    if (name.length < 2 || name.length > 100) {
+      addLog('WARN', 'Họ tên cần từ 2 đến 100 ký tự.');
+      return null;
+    }
+    setOperator(name);
+    try { localStorage.setItem(OPERATOR_KEY, name); } catch { /* storage unavailable */ }
+    return name;
   };
 
   const answerPending = (answer) => {
@@ -103,6 +129,11 @@ function App() {
       addLog('INFO', 'Đã huỷ lượt quét.');
       return;
     }
+    if (!operator) {
+      const name = saveOperator(value);
+      if (name) askAuthorization(url, name);
+      return;
+    }
     if (value.length < 3 || value.length > 200) {
       addLog('WARN', 'Căn cứ ủy quyền cần từ 3 đến 200 ký tự.');
       return;
@@ -110,11 +141,12 @@ function App() {
     setPending(null);
     lastAuthorization.current = value;
     addLog('PASS', `Căn cứ ủy quyền: ${value}`);
-    startScan(url, config, { authorization: { confirmed: true, reference: value } });
+    startScan(url, config, { operator, authorization: { confirmed: true, reference: value } });
   };
 
   const startScan = async (url, config, extra) => {
     setIsScanning(true);
+    setStopping(false);
     setScanProgress(0);
     setResults(null);
     setView('terminal');
@@ -140,6 +172,11 @@ function App() {
           setIsScanning(false);
           finished = true;
           ws.current.close();
+        } else if (data.type === 'cancelled') {
+          addLog('WARN', 'Đã dừng quét. Không gửi thêm request nào tới website.');
+          setIsScanning(false);
+          finished = true;
+          ws.current.close();
         } else if (data.type === 'error') {
           addLog('CRIT', `Error: ${data.message}`);
           setIsScanning(false);
@@ -160,6 +197,12 @@ function App() {
     }
   };
 
+  const stopScan = () => {
+    if (ws.current?.readyState !== WebSocket.OPEN) return;
+    setStopping(true);
+    ws.current.send(JSON.stringify({ type: 'cancel' }));
+  };
+
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !isScanning && pending) {
       addLog('INFO', `> ${input}`);
@@ -169,6 +212,12 @@ function App() {
     }
     if (e.key === 'Enter' && !isScanning) {
       const url = input.trim();
+      if (url.startsWith('/nguoiquet')) {
+        const name = saveOperator(url.slice(10));
+        setInput('');
+        if (name) addLog('PASS', `Người thực hiện: ${name}`);
+        return;
+      }
       if (url.startsWith('/pagespeed')) {
         const key = url.slice(10).trim();
         setInput('');
@@ -216,10 +265,10 @@ function App() {
   };
 
   const openExport = (kind = 'security') => {
-    let preparedBy = '';
+    let preparedBy = operator;
     let preparedTitle = '';
     try {
-      preparedBy = localStorage.getItem('xdscan_prepared_by') || '';
+      preparedBy = localStorage.getItem('xdscan_prepared_by') || operator;
       preparedTitle = localStorage.getItem('xdscan_prepared_title') || '';
     } catch { /* storage unavailable */ }
     setExportForm({ kind, client: '', authorization: lastAuthorization.current, preparedBy, preparedTitle, clientLogo: '' });
@@ -265,9 +314,9 @@ function App() {
             grade: analysis.overallGrade,
             ...(seoReport
               ? { issues: analysis.groups.map((g) => ({ id: g.id, titleVi: g.titleVi })) }
-              : { findings: results.findings.map((f) => ({ title: f.title, severity: f.severity, category: f.category })) }),
+              : { findings: results.findings.map((f) => ({ title: f.title, severity: f.severity, category: f.category })), gaps: analysis.gaps.map((g) => g.id) }),
           });
-          addLog('PASS', `Đã xuất báo cáo ${meta.id} (xếp hạng ${analysis.overallGrade}): ${res.filePath}`);
+          addLog('PASS', `Đã xuất báo cáo ${meta.id} (xếp hạng ${analysis.overallGrade || 'chưa đủ dữ liệu'}): ${res.filePath}`);
         }
       } else {
         const w = window.open('', '_blank');
@@ -340,7 +389,7 @@ function App() {
   ██╔██╗ ██║  ██║     ╚════██║██║     ██╔══██║██║╚██╗██║
  ██╔╝ ██╗██████╔╝     ███████║╚██████╗██║  ██║██║ ╚████║
  ╚═╝  ╚═╝╚═════╝      ╚══════╝ ╚═════╝╚═╝  ╚═╝╚═╝  ╚═══╝
- Security Assessment Terminal v2.0 | Developed by Tinh Vo Digital
+ Security Assessment Terminal v${__APP_VERSION__} | Developed by Tinh Vo Digital
 `}
           </pre>
           <div className="status-badge">
@@ -412,12 +461,17 @@ function App() {
             {results && (
               <div className="results-grid">
                 <div className="stat-card">
-                  <span className="stat-title">Security Risk</span>
-                  <div style={{ fontSize: '18px', color: results.findings.length > 5 ? 'var(--terminal-red)' : 'var(--terminal-green)' }}>
-                    {results.findings.length > 5 ? 'HIGH' : 'LOW'}
+                  <span className="stat-title">Bảo mật</span>
+                  <div style={{ fontSize: '18px', color: `var(--terminal-${GRADE_COLOR[analysis.overallGrade] || 'yellow'})` }}>
+                    {analysis.overallGrade ? `${analysis.overallScore}/100 · ${analysis.overallGrade}` : `${NO_GRADE} Chưa đủ dữ liệu`}
                   </div>
-                  <button className="action-btn" onClick={() => setView('terminal')}>
-                     {results.findings.length} Findings
+                  {analysis.gaps.length > 0 && (
+                    <div style={{ fontSize: '12px', color: 'var(--terminal-yellow)' }}>
+                      Chưa đánh giá đầy đủ: {analysis.gaps.map((g) => g.name).join(', ')}
+                    </div>
+                  )}
+                  <button className="action-btn" onClick={() => setView('security')}>
+                     {analysis.total} phát hiện
                   </button>
                 </div>
                 <div className="stat-card">
@@ -620,6 +674,7 @@ function App() {
             autoFocus
             aria-label="Lệnh hoặc tên miền cần kiểm tra"
             placeholder={isScanning ? "Scanning in progress..."
+              : pending && !operator ? 'Họ tên người thực hiện hoặc "huỷ"'
               : pending ? 'Căn cứ ủy quyền (vd: Phiếu đăng ký #4521) hoặc "huỷ"'
               : "Enter domain (e.g. google.com)"}
           />
@@ -632,6 +687,7 @@ function App() {
           <div className="progress-text">
              <span className="progress-label">SYSTEM SCAN PROGRESS...</span>
              <span className="progress-percentage">{Math.round(scanProgress)}%</span>
+             <button className="action-btn primary" style={{ margin: 0 }} disabled={stopping} onClick={stopScan}>{stopping ? 'ĐANG DỪNG…' : 'DỪNG QUÉT'}</button>
           </div>
           <div className="progress-container">
             <div className="progress-bar" style={{ width: `${scanProgress}%` }}></div>

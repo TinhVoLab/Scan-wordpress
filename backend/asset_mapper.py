@@ -5,6 +5,8 @@ from typing import Set, Dict, List
 from urllib.parse import urljoin, urlparse
 import re
 
+from backend.scan_control import ScanCancelled
+
 try:
     from bs4 import BeautifulSoup
     BS4_AVAILABLE = True
@@ -68,7 +70,10 @@ class AssetMapper:
                     q.task_done()
                     continue
 
-                status, headers, body = self.client.get(current_url)
+                try:
+                    status, headers, body = self.client.get(current_url)
+                except ScanCancelled:
+                    return  # the scan thread raises on its own next request
                 
                 if status != 200:
                     with self.lock:
