@@ -367,3 +367,22 @@ a.action-btn { text-decoration: none; }
 .modal input, .modal select { display: block; width: 100%; margin-top: 4px; background: transparent; border: 1px solid var(--terminal-dim); color: var(--terminal-green); padding: 8px; font-family: var(--font-mono); font-size: 13px; }
 .modal input:focus { outline: none; border-color: var(--terminal-green); }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+
+/* Scan history */
+.history-title { color: var(--terminal-green); font-size: 18px; margin: 0 0 6px; }
+.history-note { color: #9a9a9a; font-size: 13px; margin: 0 0 14px; }
+.history-search {
+  box-sizing: border-box;
+  width: 100%;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  background: transparent;
+  border: 1px solid var(--terminal-dim);
+  color: var(--terminal-green);
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+.history-search:focus-visible { outline: 2px solid var(--terminal-green); outline-offset: 1px; }
+.history-table td { overflow-wrap: anywhere; padding: 9px; }
+.history-table th { padding: 9px; }
+.history-actions .action-btn { margin-top: 0; white-space: nowrap; }

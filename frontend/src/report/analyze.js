@@ -117,7 +117,7 @@ export function analyze(results, previous) {
     const prevTitles = new Set(before.filter((f) => !gapNow.has(areaOf(f)) || allCur.has(f.title)).map((f) => f.title));
     const curTitles = new Set(security.filter((f) => !gapBefore.has(areaOf(f)) || allPrev.has(f.title)).map((f) => f.title));
     comparison = {
-      date: previous.savedAt,
+      date: previous.scannedAt || previous.savedAt,
       prevGrade: previous.grade,
       fixed: [...prevTitles].filter((t) => !curTitles.has(t)).map((t) => enrichFinding({ title: t }).titleVi),
       added: [...curTitles].filter((t) => !prevTitles.has(t)).map((t) => enrichFinding({ title: t }).titleVi),

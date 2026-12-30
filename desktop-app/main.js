@@ -6,6 +6,7 @@ const http = require('http');
 const os = require('os');
 const net = require('net');
 const { pathToFileURL } = require('url');
+const { createScanStore } = require('./scan-store');
 
 const crypto = require('crypto');
 
@@ -216,21 +217,16 @@ ipcMain.handle('export-pdf', trusted(async (_event, html, suggestedName) => {
     }
 }));
 
-// --- Delivered-report history (local only), used to show progress between assessments ---
-const historyFile = (domain) => {
-    const dir = path.join(app.getPath('userData'), 'scan-history');
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    return path.join(dir, `${String(domain).toLowerCase().replace(/[^a-z0-9.-]/g, '_').slice(0, 200)}.json`);
-};
-const readHistory = (domain) => {
-    try { return JSON.parse(fs.readFileSync(historyFile(domain), 'utf8')); } catch { return []; }
-};
+// --- Stored scans and delivered reports (this computer only) ---
+let scanStore;
+const store = () => (scanStore ??= createScanStore(app.getPath('userData')));
 
-// kind: 'security' | 'seo' (entries saved before reports had kinds are security reports)
-ipcMain.handle('get-last-scan', trusted((_event, domain, kind = 'security') => {
-    const history = readHistory(domain).filter((e) => (e.kind || 'security') === kind);
-    return history.length ? history[history.length - 1] : null;
-}));
+ipcMain.handle('store-scan', trusted((_event, results, info) => store().save(results, info)));
+ipcMain.handle('list-scans', trusted(() => store().list()));
+ipcMain.handle('load-scan', trusted((_event, id) => store().load(id)));
+ipcMain.handle('delete-scan', trusted((_event, id) => store().remove(id)));
+ipcMain.handle('previous-report', trusted((_event, domain, kind, scan) => store().previousReport(domain, kind, scan)));
+ipcMain.handle('save-report', trusted((_event, domain, entry) => store().saveReport(domain, entry)));
 
 // Local settings (e.g. Google PageSpeed API key); the backend re-reads the file on each use
 ipcMain.handle('set-setting', trusted((_event, key, value) => {
@@ -239,12 +235,6 @@ ipcMain.handle('set-setting', trusted((_event, key, value) => {
     try { settings = JSON.parse(fs.readFileSync(settingsFile(), 'utf8')); } catch { /* first write */ }
     settings[key] = value.trim();
     fs.writeFileSync(settingsFile(), JSON.stringify(settings), { encoding: 'utf8', mode: 0o600 });
-    return true;
-}));
-
-ipcMain.handle('save-scan', trusted((_event, domain, entry) => {
-    const history = readHistory(domain).concat([entry]).slice(-20);
-    fs.writeFileSync(historyFile(domain), JSON.stringify(history), { encoding: 'utf8', mode: 0o600 });
     return true;
 }));
 

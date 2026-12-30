@@ -80,7 +80,7 @@ export function analyzeSeo(seo, previous) {
     const prevIds = new Set(prev.map((p) => p.id));
     const cur = new Set(issues.map((g) => g.id));
     comparison = {
-      date: previous.savedAt,
+      date: previous.scannedAt || previous.savedAt,
       prevGrade: previous.grade,
       fixed: prev.filter((p) => !cur.has(p.id)).map((p) => p.titleVi),
       added: issues.filter((g) => !prevIds.has(g.id)).map((g) => g.titleVi),
