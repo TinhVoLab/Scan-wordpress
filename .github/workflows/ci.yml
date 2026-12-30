@@ -49,3 +49,5 @@ jobs:
       - uses: actions/checkout@v4
       - name: Electron main process syntax
         run: node --check desktop-app/main.js && node --check desktop-app/preload.js
+      - name: Scan storage tests
+        run: node --test desktop-app/test/*.test.js

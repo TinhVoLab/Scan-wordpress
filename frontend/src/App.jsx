@@ -1,8 +1,9 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { Terminal, FileText, ChevronLeft, Download } from 'lucide-react';
+import { Terminal, FileText, ChevronLeft, Download, History } from 'lucide-react';
 import { analyze, NO_GRADE } from './report/analyze';
+import ScanHistory from './ScanHistory';
 import './index.css';
 
 const OPERATOR_KEY = 'xdscan_operator';
@@ -28,7 +29,8 @@ function App() {
   const analysis = useMemo(() => (results ? analyze(results, null) : null), [results]);
   // Scan waiting for the operator's name (first use) and the written authorization reference
   const [pending, setPending] = useState(null);
-  const lastAuthorization = useRef('');
+  // When, by whom and on what authorization the results on screen were made; `id` once stored
+  const [scan, setScan] = useState(null);
   const ws = useRef(null);
 
   useEffect(() => {
@@ -139,9 +141,35 @@ function App() {
       return;
     }
     setPending(null);
-    lastAuthorization.current = value;
     addLog('PASS', `Căn cứ ủy quyền: ${value}`);
     startScan(url, config, { operator, authorization: { confirmed: true, reference: value } });
+  };
+
+  // Every completed scan is kept, so its PDF can be exported later without scanning again
+  const storeScan = async (done, { operator: by, authorization }) => {
+    const info = { operator: by, authorization: authorization.reference };
+    setScan({ id: null, scannedAt: new Date().toISOString(), ...info });
+    if (!window.backend?.storeScan) return;
+    try {
+      const { overallGrade, total } = analyze(done, null);
+      setScan(await window.backend.storeScan(done, { ...info, grade: overallGrade, findings: total }));
+      addLog('INFO', 'Đã lưu kết quả vào Lịch sử quét.');
+    } catch {
+      addLog('CRIT', 'Không lưu được kết quả vào Lịch sử quét. Hãy xuất PDF trước khi đóng ứng dụng.');
+    }
+  };
+
+  const openStored = async (id) => {
+    try {
+      const { meta, results: stored } = await window.backend.loadScan(id);
+      setResults(stored);
+      setScan(meta);
+      setView('terminal');
+      addLog('PASS', `Đã mở lượt quét ${meta.domain} ngày ${new Date(meta.scannedAt).toLocaleString('vi-VN')}, thực hiện bởi ${meta.operator || 'không rõ'}.`);
+    } catch {
+      setView('terminal');
+      addLog('CRIT', 'Không mở được lượt quét này: tệp đã bị xoá hoặc hỏng.');
+    }
   };
 
   const startScan = async (url, config, extra) => {
@@ -149,6 +177,7 @@ function App() {
     setStopping(false);
     setScanProgress(0);
     setResults(null);
+    setScan(null);
     setView('terminal');
     addLog('SCAN', `Initiating full security scan for: ${url}...`);
 
@@ -169,6 +198,7 @@ function App() {
           addLog('PASS', 'Full Security & SEO Audit Completed.');
           setScanProgress(100);
           setResults(data.results);
+          storeScan(data.results, extra);
           setIsScanning(false);
           finished = true;
           ws.current.close();
@@ -268,10 +298,10 @@ function App() {
     let preparedBy = operator;
     let preparedTitle = '';
     try {
-      preparedBy = localStorage.getItem('xdscan_prepared_by') || operator;
+      preparedBy = localStorage.getItem('xdscan_prepared_by') || scan?.operator || operator;
       preparedTitle = localStorage.getItem('xdscan_prepared_title') || '';
     } catch { /* storage unavailable */ }
-    setExportForm({ kind, client: '', authorization: lastAuthorization.current, preparedBy, preparedTitle, clientLogo: '' });
+    setExportForm({ kind, client: '', authorization: scan?.authorization || '', preparedBy, preparedTitle, clientLogo: '' });
   };
 
   // Client logo for the cover: raster formats only (no SVG), small enough to embed
@@ -293,22 +323,26 @@ function App() {
       const seoReport = exportForm.kind === 'seo';
       const { buildReportHtml, reportId } = await import('./report/ReportDocument');
       const build = seoReport ? (await import('./report/SeoReportDocument')).buildSeoReportHtml : buildReportHtml;
-      const date = new Date();
-      const meta = { ...exportForm, date, id: reportId(results.domain, date) };
+      // The report is dated by its scan, so exporting it again gives the same date and report id
+      const date = new Date(scan.scannedAt);
+      const meta = { ...exportForm, date, id: reportId(`${results.domain}/${exportForm.kind}`, date) };
       try {
         localStorage.setItem('xdscan_prepared_by', exportForm.preparedBy);
         localStorage.setItem('xdscan_prepared_title', exportForm.preparedTitle);
       } catch { /* storage unavailable */ }
-      const previous = window.backend?.getLastScan ? await window.backend.getLastScan(results.domain, exportForm.kind) : null;
+      const previous = window.backend?.previousReport
+        ? await window.backend.previousReport(results.domain, exportForm.kind, { scanId: scan.id, scannedAt: scan.scannedAt }) : null;
       const { html, analysis, title } = build(results, meta, previous);
 
       if (window.backend?.exportPdf) {
         const res = await window.backend.exportPdf(html, title);
         if (res.saved) {
           // The delivered report becomes the baseline for the next assessment's progress section
-          await window.backend.saveScan(results.domain, {
+          await window.backend.saveReport(results.domain, {
             kind: exportForm.kind,
-            savedAt: date.toISOString(),
+            scanId: scan.id,
+            scannedAt: scan.scannedAt,
+            savedAt: new Date().toISOString(),
             reportId: meta.id,
             client: meta.client,
             grade: analysis.overallGrade,
@@ -405,6 +439,11 @@ function App() {
         >
           <Terminal size={14} /> TERMINAL
         </button>
+        {window.backend?.listScans && (
+          <button className={`nav-btn ${view === 'history' ? 'active' : ''}`} onClick={() => setView('history')}>
+            <History size={14} /> LỊCH SỬ
+          </button>
+        )}
         {results && (
           <button 
             className={`nav-btn ${view === 'security' ? 'active' : ''}`}
@@ -501,6 +540,8 @@ function App() {
               </div>
             )}
           </div>
+        ) : view === 'history' ? (
+          <ScanHistory disabled={isScanning} onOpen={openStored} onBack={() => setView('terminal')} />
         ) : view === 'compliance' ? (
           <div className="report-view">
             <div className="report-actions">
