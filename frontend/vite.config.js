@@ -1,5 +1,9 @@
+import { readFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
+
+// One product version, shared by the installer, the engine and the UI
+const { version } = JSON.parse(readFileSync(new URL('../desktop-app/package.json', import.meta.url), 'utf8'))
 
 // Desktop build (`npm run build:desktop`): the page is loaded from file://, where no server can
 // send a CSP header, so the policy goes in a meta tag. Only the local backend is reachable.
@@ -26,4 +30,5 @@ const desktopCsp = (mode) => ({
 export default defineConfig(({ mode }) => ({
   plugins: [react(), desktopCsp(mode)],
   base: './',
+  define: { __APP_VERSION__: JSON.stringify(version) },
 }))

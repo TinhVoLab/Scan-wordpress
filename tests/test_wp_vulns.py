@@ -108,6 +108,24 @@ class TestDiscoveryAndAssessment(unittest.TestCase):
         self.assertEqual(len(comp["vulnerabilities"]), 1)
         self.assertEqual(comp["vulnerabilities"][0]["title"], "WP < 6.4.3 - XSS")
 
+    def test_failed_lookup_is_not_reported_as_clean(self):
+        for answer in [(503, ""), (-1, "Connection Error"), (200, "<html>maintenance</html>"), (200, '{"error": 1, "data": null}')]:
+            wp_vulns._cache.clear()
+            comp = assess("plugin", "contact-form-7", "5.3.1", lambda url: answer)
+            self.assertFalse(comp["checked"], answer)
+            # The failure must not be remembered: the next lookup succeeds
+            web = FakeWeb(api={f"{wp_vulns.API}/plugin/contact-form-7/": api_payload([vuln("5.3.2")])})
+            comp = assess("plugin", "contact-form-7", "5.3.1", web)
+            self.assertTrue(comp["checked"])
+            self.assertEqual(len(comp["vulnerabilities"]), 1)
+
+    def test_component_unknown_to_the_service_counts_as_checked(self):
+        wp_vulns._cache.clear()
+        payload = '{"error":0,"message":null,"data":{"name":null,"plugin":"my-own","vulnerability":null}}'
+        comp = assess("plugin", "my-own", "1.0", lambda url: (200, payload))
+        self.assertTrue(comp["checked"])
+        self.assertEqual(comp["vulnerabilities"], [])
+
     def test_unfixed_vulnerability_has_no_fixed_version(self):
         wp_vulns._cache.clear()
         web = FakeWeb(api={f"{wp_vulns.API}/plugin/old/": api_payload([vuln(unfixed="1", max_v=None)])})

@@ -126,3 +126,44 @@ describe('vulnerable components', () => {
     expect(analyze({ findings: [comp], cms: { components: [{}] } }, null).areas.find((a) => a.id === 'components').grade).toBe('D');
   });
 });
+
+describe('areas that could not be tested', () => {
+  const area = (a, id) => a.areas.find((x) => x.id === id);
+
+  it('withholds the grade of an untested area and leaves it out of the score', () => {
+    const a = analyze({ findings: [f('Missing HSTS', 'medium')], coverage: { injection: 'no_inputs' } }, null);
+    expect(area(a, 'injection')).toMatchObject({ measured: false, grade: null, score: null });
+    expect(a.overallScore).toBe(98); // (100 + 92 + 100 + 100) / 4
+    expect(a.gaps.map((g) => g.id)).toEqual(['injection']);
+  });
+
+  it('gives no overall grade when neither attack tests nor exposed files were checked', () => {
+    const a = analyze({ findings: [], coverage: { injection: 'blocked', exposure: 'blocked' } }, null);
+    expect(a.overallGrade).toBeNull();
+    expect(a.overallScore).toBeNull();
+    expect(a.capped).toBeNull();
+  });
+
+  it('still grades a real finding in a partly tested area', () => {
+    const a = analyze({ findings: [f('Exposed Sensitive Path: /.env', 'critical', 'Sensitive Data Exposure')], coverage: { exposure: 'blocked' } }, null);
+    expect(area(a, 'exposure').measured).toBe(true);
+    expect(a.gaps[0].partial).toBe(true);
+    expect(a.overallGrade).toBe('D');
+  });
+
+  it('never calls WordPress components clean after a failed lookup or with hidden versions', () => {
+    const run = (components) => area(analyze({ findings: [], cms: { components } }, null), 'components');
+    expect(run([{ version: '5.0', checked: true }]).grade).toBe('A');
+    expect(run([{ version: '5.0', checked: true }, { version: '1.0', checked: false }]).grade).toBeNull();
+    expect(run([{ version: null, checked: false }]).grade).toBeNull();
+    expect(run([{ version: '5.0', checked: true }, { version: null, checked: false }]).grade).toBe('A');
+  });
+
+  it('does not count untested issues as fixed, nor newly testable ones as new', () => {
+    const sqli = f('SQL Injection Detected in Parameter: id', 'critical', 'SQL Injection');
+    const lost = analyze({ findings: [], coverage: { injection: 'blocked' } }, { findings: [sqli] });
+    expect(lost.comparison.fixed).toEqual([]);
+    const found = analyze({ findings: [sqli] }, { findings: [], gaps: ['injection'] });
+    expect(found.comparison.added).toEqual([]);
+  });
+});

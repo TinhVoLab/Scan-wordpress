@@ -1,7 +1,7 @@
 /* eslint-disable react-refresh/only-export-components -- static PDF renderer, not hot-reloaded UI */
 import { renderToStaticMarkup } from 'react-dom/server';
 import logoWhite from '../assets/xdmaic-logo-white.webp?inline';
-import { analyze, GRADE_TEXT, SEVERITY_ORDER, SEVERITY_VI } from './analyze';
+import { analyze, GRADE_TEXT, NO_GRADE, NO_GRADE_TEXT, SEVERITY_ORDER, SEVERITY_VI } from './analyze';
 import { BrandMark, QrCode } from './brand';
 import { PLAN_BUCKETS } from './knowledge';
 import { REPORT_CSS } from './reportStyles';
@@ -60,11 +60,11 @@ export function Cover({ results, a, meta, eyebrow = 'Báo cáo đánh giá bảo
       </div>
       <div className="cover-bottom">
         <div className="cover-verdict">
-          <div className={`cover-grade g-${a.overallGrade}`}>{a.overallGrade}</div>
+          <div className={`cover-grade g-${a.overallGrade}`}>{a.overallGrade || NO_GRADE}</div>
           <div>
-            <div className="cover-kicker">{kicker}  ·  {a.overallScore} / 100</div>
-            <div className="cover-verdict-text">{gradeText[a.overallGrade]}</div>
-            <div className="cover-counts">{counts || 'Không phát hiện vấn đề đáng kể'}</div>
+            <div className="cover-kicker">{kicker}{a.overallGrade ? `  ·  ${a.overallScore} / 100` : ''}</div>
+            <div className="cover-verdict-text">{a.overallGrade ? gradeText[a.overallGrade] : NO_GRADE_TEXT}</div>
+            <div className="cover-counts">{counts || 'Không phát hiện vấn đề đáng kể trong phần đã kiểm tra'}</div>
           </div>
         </div>
         <dl className="cover-meta">
@@ -90,9 +90,9 @@ function ExecutiveSummary({ a }) {
     <Section no="01" title="Tóm tắt điều hành" breakBefore={false}>
       <div className="verdict">
         <div>
-          <div className={`verdict-grade g-${a.overallGrade}`}>{a.overallGrade}</div>
-          <div className="verdict-score">{a.overallScore}<span> / 100 điểm</span></div>
-          <p className="verdict-text">{GRADE_TEXT[a.overallGrade]}</p>
+          <div className={`verdict-grade g-${a.overallGrade}`}>{a.overallGrade || NO_GRADE}</div>
+          {a.overallGrade && <div className="verdict-score">{a.overallScore}<span> / 100 điểm</span></div>}
+          <p className="verdict-text">{a.overallGrade ? GRADE_TEXT[a.overallGrade] : NO_GRADE_TEXT}</p>
           {a.capped && <p className="verdict-cap">Xếp hạng bị giới hạn ở mức {a.overallGrade} vì còn lỗi mức {SEVERITY_VI[a.capped].toLowerCase()}.</p>}
         </div>
         <div>
@@ -111,14 +111,26 @@ function ExecutiveSummary({ a }) {
               {a.areas.map((ar) => (
                 <tr key={ar.id}>
                   <td className="area-name">{ar.name}</td>
-                  <td className="area-track"><div className="track"><i className={`b-${ar.grade}`} style={{ width: `${Math.max(ar.score, 2)}%` }} /></div></td>
-                  <td className={`area-grade g-${ar.grade}`}>{ar.grade}</td>
+                  {ar.measured ? (
+                    <>
+                      <td className="area-track"><div className="track"><i className={`b-${ar.grade}`} style={{ width: `${Math.max(ar.score, 2)}%` }} /></div></td>
+                      <td className={`area-grade g-${ar.grade}`}>{ar.grade}</td>
+                    </>
+                  ) : <td className="area-gap" colSpan={2}>Chưa đánh giá được</td>}
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       </div>
+
+      {a.gaps.length > 0 && (
+        <div className="gaps">
+          <h4>Hạng mục chưa đánh giá đầy đủ</h4>
+          <p>Các mục sau không nên hiểu là an toàn:</p>
+          <ul>{a.gaps.map((g) => <li key={g.id}><strong>{g.name}:</strong> {g.reason}{g.partial ? ' (chỉ kiểm tra được một phần)' : ''}.</li>)}</ul>
+        </div>
+      )}
 
       <h3 className="sub">Ba việc cần làm trước tiên</h3>
       {a.groups.length === 0 ? (
@@ -162,7 +174,7 @@ export function ActionPlan({ a, no = '02' }) {
               {a.comparison.added.length > 3 && <li>và {a.comparison.added.length - 3} mục khác</li>}
             </ul>
           </div>
-          {a.comparison.prevGrade && (
+          {a.comparison.prevGrade && a.overallGrade && (
             <div>
               <div className="progress-grades">
                 <span className={`g-${a.comparison.prevGrade}`}>{a.comparison.prevGrade}</span>
@@ -255,7 +267,7 @@ function TechnicalProfile({ results }) {
         <div>
           <h3 className="sub" style={{ marginTop: 0 }}>Mã hoá kết nối (TLS)</h3>
           <table className="kv"><tbody>
-            <tr><th>Chứng chỉ hợp lệ</th><td>{ssl.certificate_valid ? 'Có' : 'Không'}</td></tr>
+            <tr><th>Chứng chỉ hợp lệ</th><td>{ssl.certificate_valid ? 'Có' : results.coverage?.tls ? 'Không xác định' : 'Không'}</td></tr>
             <tr><th>Giao thức</th><td>{ssl.protocol_version || 'Không xác định'}</td></tr>
             <tr><th>Bộ mã hoá</th><td className="mono">{ssl.cipher_suite || 'Không xác định'}</td></tr>
             <tr><th>Hết hạn</th><td>{ssl.not_after || 'Không xác định'}{ssl.days_remaining ? ` (còn ${ssl.days_remaining} ngày)` : ''}</td></tr>
@@ -304,9 +316,10 @@ function TechnicalProfile({ results }) {
                 <td>{KIND_VI[c.kind] || c.kind}</td>
                 <td>{c.name}</td>
                 <td className="mono">{c.version || 'Không công khai'}</td>
-                <td className={c.vulnerabilities?.length ? 'no' : (c.version ? 'yes' : '')}>
+                <td className={c.vulnerabilities?.length ? 'no' : (c.version && c.checked !== false ? 'yes' : '')}>
                   {!c.version ? 'Chưa đối chiếu được (ẩn phiên bản)'
                     : c.vulnerabilities?.length ? `${c.vulnerabilities.length} lỗ hổng${c.fixed_in ? `, sửa ở bản ${c.fixed_in}` : ''}`
+                    : c.checked === false ? 'Chưa tra cứu được dữ liệu lỗ hổng'
                     : 'Không có lỗ hổng đã biết'}
                 </td>
               </tr>
@@ -326,7 +339,7 @@ function TechnicalProfile({ results }) {
   );
 }
 
-function Scope({ results, meta }) {
+function Scope({ results, meta, a }) {
   const full = results.scan_mode !== 'passive';
   return (
     <Section no="05" title="Phạm vi, phương pháp và ủy quyền">
@@ -336,7 +349,7 @@ function Scope({ results, meta }) {
         <tr><th>Căn cứ ủy quyền</th><td>{meta.authorization || 'Theo yêu cầu kiểm tra của chủ sở hữu website.'}</td></tr>
         <tr><th>Loại đánh giá</th><td>{full ? 'Toàn diện: phân tích thụ động và kiểm thử chủ động có kiểm soát' : 'Thụ động: chỉ phân tích thông tin công khai'}</td></tr>
       </tbody></table>
-      <h3 className="sub">Hạng mục đã kiểm tra</h3>
+      <h3 className="sub">Hạng mục thuộc phạm vi kiểm tra</h3>
       <ul className="checklist">
         <li>Chứng chỉ SSL/TLS, giao thức và bộ mã hoá</li>
         <li>Header bảo mật trình duyệt (HSTS, CSP, X-Frame-Options)</li>
@@ -346,8 +359,9 @@ function Scope({ results, meta }) {
         {full && <li>Tệp và đường dẫn nhạy cảm, cổng dịch vụ, phương thức HTTP</li>}
         {full && <li>Cấu hình bảo mật WordPress (nếu có)</li>}
       </ul>
+      {a.gaps.length > 0 && <p>Chưa đánh giá đầy đủ: {a.gaps.map((g) => `${g.name} (${g.reason})`).join('; ')}.</p>}
       <h3 className="sub">Cách xếp hạng</h3>
-      <p>Mỗi lĩnh vực bắt đầu từ 100 điểm và bị trừ theo mức độ phát hiện: nghiêm trọng 40, cao 20, trung bình 8, thấp 3. Xếp hạng không vượt quá D khi còn lỗi nghiêm trọng, không vượt quá C khi còn lỗi cao và không đạt A khi còn lỗi trung bình. Ngưỡng: A từ 90, B từ 80, C từ 65, D từ 50, F dưới 50.</p>
+      <p>Mỗi lĩnh vực bắt đầu từ 100 điểm và bị trừ theo mức độ phát hiện: nghiêm trọng 40, cao 20, trung bình 8, thấp 3. Xếp hạng không vượt quá D khi còn lỗi nghiêm trọng, không vượt quá C khi còn lỗi cao và không đạt A khi còn lỗi trung bình. Ngưỡng: A từ 90, B từ 80, C từ 65, D từ 50, F dưới 50. Lĩnh vực chưa đánh giá được không tính vào điểm.</p>
       <h3 className="sub">Giới hạn</h3>
       <p className="muted">Đánh giá tự động kết hợp rà soát chuyên gia tại một thời điểm, không thay thế kiểm thử xâm nhập thủ công toàn diện hay đánh giá quy trình nội bộ. Kết quả có thể thay đổi khi website được cập nhật. Các ánh xạ ISO 27001 và SOC 2 (nếu có) chỉ mang tính tham khảo, không phải chứng nhận tuân thủ.</p>
     </Section>
@@ -442,7 +456,7 @@ export function buildReportHtml(results, meta, previous) {
       <ActionPlan a={a} />
       <Findings a={a} />
       <TechnicalProfile results={results} />
-      <Scope results={results} meta={meta} />
+      <Scope results={results} meta={meta} a={a} />
       <Closing results={results} meta={meta} />
     </main>
   );

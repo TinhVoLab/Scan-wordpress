@@ -119,15 +119,24 @@ class TestBackendAccessControl(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as d, mock.patch.object(self.main, "AUDIT_LOG_FILE", f"{d}/audit.jsonl"):
             with self.client.websocket_connect("/ws/scan", headers={"origin": "file://"}) as ws:
-                ws.send_text(json.dumps({"url": "http://169.254.169.254", "mode": "full", "token": self.main.SCAN_API_KEY,
+                ws.send_text(json.dumps({"url": "http://169.254.169.254", "mode": "full", "token": self.main.SCAN_API_KEY, "operator": " Nguyễn  Văn A ",
                                          "authorization": {"confirmed": True, "reference": "Phiếu đăng ký #4521"}}))
                 msg = ws.receive_json()
                 while msg["type"] == "log":
                     msg = ws.receive_json()
             entries = [json.loads(line) for line in open(f"{d}/audit.jsonl", encoding="utf-8")]
-        self.assertEqual(entries[-1]["event"], "scan_start")
-        self.assertEqual(entries[-1]["authorization"], "Phiếu đăng ký #4521")
-        self.assertEqual((entries[-1]["mode"], entries[-1]["principal"]), ("full", "api-key"))
+        start, end = entries
+        self.assertEqual((start["event"], end["event"], end["outcome"]), ("scan_start", "scan_end", "not_assessed"))
+        self.assertEqual(start["scan_id"], end["scan_id"])
+        self.assertEqual(start["authorization"], "Phiếu đăng ký #4521")
+        self.assertEqual((start["mode"], start["operator"]), ("full", "Nguyễn Văn A"))
+
+    def test_full_scan_requires_an_operator(self):
+        for operator in [None, "", " x ", 5, "x" * 101]:
+            self.main._rate_hits.clear()
+            msg = self.ws({"url": "example.com", "mode": "full", "token": self.main.SCAN_API_KEY, "operator": operator,
+                           "authorization": {"confirmed": True, "reference": "HD-2026-01"}})["message"]
+            self.assertIn("Operator required", msg, operator)
 
     def test_foreign_origin_rejected(self):
         for origin in ["https://evil.web.app", "https://attacker.com", "http://localhost.evil.com"]:

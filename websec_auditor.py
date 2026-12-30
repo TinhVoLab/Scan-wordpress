@@ -3,7 +3,6 @@
 """
 ================================================================================
  TINH VO DIGITAL - Website Security & Risk Assessment Scanner
- Version: 2.0.0
  Standard: OWASP Top 10 | NIST Cybersecurity Framework | ISO 27001
 ================================================================================
 """
@@ -14,6 +13,7 @@ import re
 import json
 import ssl
 import socket
+import threading
 import hashlib
 import urllib.parse
 import urllib.request
@@ -27,6 +27,7 @@ from typing import Dict, List, Tuple, Optional, Any
 from backend.seo_analyzer import SEOAnalyzer
 from backend.asset_mapper import AssetMapper
 from backend import wp_vulns
+from backend.scan_control import ScanCancelled, is_challenge, landing_problem
 
 try:
     import requests
@@ -46,8 +47,17 @@ try:
 except ImportError:
     DNSPYTHON_AVAILABLE = False
 
-VERSION = "2.0.0"
+# The product version lives in desktop-app/package.json; the desktop app passes it on
+VERSION = os.environ.get("XDSCAN_VERSION", "dev")
 SCANNER_NAME = "Tinh Vo Digital"
+
+# Areas a full scan may be unable to test, and why (also translated in the PDF's analyze.js)
+COVERAGE_LABELS = {"tls": "Mã hoá kết nối", "injection": "Lỗ hổng chèn mã", "exposure": "Lộ lọt thông tin"}
+COVERAGE_REASONS = {
+    "unreachable": "không kết nối được cổng HTTPS",
+    "no_inputs": "không tìm thấy trang nào nhận tham số",
+    "blocked": "website chặn request kiểm thử",
+}
 
 RISK_WEIGHTS = {
     "critical": 10,
@@ -147,7 +157,7 @@ COMPLIANCE_MAP = {
         "evidence": lambda d: f"{sum(1 for f in d.get('findings_objs', []) if f.severity in ['critical', 'high'])} critical/high findings detected." if any(f.severity in ['critical', 'high'] for f in d.get('findings_objs', [])) else "No critical/high findings."
     },
     "ISO_A8_28": {
-        "id": "A.8.28", "std": "ISO 27001", "name": "Secure Coding", "active_only": True,
+        "id": "A.8.28", "std": "ISO 27001", "name": "Secure Coding", "active_only": True, "area": "injection",
         "desc": "Analyzes scripts for insecure patterns or injection sinks.",
         "check": lambda d: not any(f.category == "Cross-Site Scripting (XSS)" for f in d.get('findings_objs', [])),
         "evidence": lambda d: f"{sum(1 for f in d.get('findings_objs', []) if f.category == 'Cross-Site Scripting (XSS)')} XSS issues found." if any(f.category == "Cross-Site Scripting (XSS)" for f in d.get('findings_objs', [])) else "No XSS patterns detected."
@@ -190,7 +200,7 @@ COMPLIANCE_MAP = {
         )
     },
     "ISO_A8_10": {
-        "id": "A.8.10", "std": "ISO 27001", "name": "Information Deletion", "active_only": True,
+        "id": "A.8.10", "std": "ISO 27001", "name": "Information Deletion", "active_only": True, "area": "exposure",
         "desc": "Ensures no residual backup or configuration files are exposed.",
         "check": lambda d: not any(f.category == "Sensitive Data Exposure" for f in d.get('findings_objs', [])),
         "evidence": lambda d: f"{sum(1 for f in d.get('findings_objs', []) if f.category == 'Sensitive Data Exposure')} sensitive files exposed." if any(f.category == "Sensitive Data Exposure" for f in d.get('findings_objs', [])) else "No backup or config files exposed."
@@ -208,7 +218,7 @@ COMPLIANCE_MAP = {
         "evidence": lambda d: f"Connected to {len(d.get('asset_map', {}).get('external', []))} external domains."
     },
     "ISO_A8_27": {
-        "id": "A.8.27", "std": "ISO 27001", "name": "Secure System Architecture", "active_only": True,
+        "id": "A.8.27", "std": "ISO 27001", "name": "Secure System Architecture", "active_only": True, "area": "exposure",
         "desc": "Evaluates attack surface and exposure of admin paths.",
         "check": lambda d: not any("admin" in sf.get('path', '').lower() for sf in d.get('recon', {}).get('sensitive_files', [])),
         "evidence": lambda d: f"{sum(1 for sf in d.get('recon', {}).get('sensitive_files', []) if 'admin' in sf.get('path', '').lower())} admin paths exposed." if any("admin" in sf.get('path', '').lower() for sf in d.get('recon', {}).get('sensitive_files', [])) else "No administrative interfaces exposed."
@@ -461,13 +471,39 @@ class HTTPClient:
     def __init__(self, timeout_seconds: int = 15):
         self.timeout = timeout_seconds
         self.session = None
+        self._cancel = threading.Event()
+        # Outcome counters, used to tell "tested and clean" from "the site refused our tests"
+        self.sent = self.refused = self.throttled = 0
+        self._count_lock = threading.Lock()
         if REQUESTS_AVAILABLE:
             self.session = requests.Session()
             self.session.headers.update({
                 "User-Agent": "TinhVoDigital/2.0 Security Scanner (Authorized Testing Only)"
             })
 
+    def cancel(self) -> None:
+        """Stop the scan: no request is started after this call."""
+        self._cancel.set()
+
+    def check_cancelled(self) -> None:
+        if self._cancel.is_set():
+            raise ScanCancelled()
+
+    def counts(self) -> Tuple[int, int, int]:
+        with self._count_lock:
+            return self.sent, self.refused, self.throttled
+
     def get(self, url: str, allow_redirects: bool = True, verify: bool = True, timeout: Optional[int] = None) -> Tuple[int, Dict, str]:
+        self.check_cancelled()
+        status, headers, body = self._get(url, allow_redirects, verify, timeout)
+        throttled = status <= 0 or status in (429, 503) or is_challenge(headers, body)
+        with self._count_lock:
+            self.sent += 1
+            self.throttled += throttled
+            self.refused += throttled or status in (403, 406)
+        return status, headers, body
+
+    def _get(self, url: str, allow_redirects: bool, verify: bool, timeout: Optional[int]) -> Tuple[int, Dict, str]:
         req_timeout = timeout if timeout is not None else self.timeout
         if self.session:
             try:
@@ -513,17 +549,19 @@ class HTTPClient:
     def options(self, url: str) -> Tuple[int, List[str]]:
         if not self.session:
             return 0, []
+        self.check_cancelled()
         try:
             resp = self.session.options(url, timeout=self.timeout)
             allow = resp.headers.get('Allow', '')
             methods = [m.strip() for m in allow.split(',')] if allow else []
             return resp.status_code, methods
-        except:
+        except Exception:
             return 0, []
 
     def post(self, url: str, data: Dict) -> Tuple[int, Dict, str]:
         if not self.session:
             return 0, {}, ""
+        self.check_cancelled()
         try:
             resp = self.session.post(url, data=data, timeout=self.timeout, stream=True)
             return resp.status_code, dict(resp.headers), _read_capped(resp)
@@ -563,6 +601,7 @@ class SSLScanner:
         Logger.scan("Analyzing SSL/TLS configuration...")
         result = {
             "domain": domain,
+            "assessed": False,
             "ip": get_ip(domain),
             "certificate_valid": False,
             "issuer": "Unknown",
@@ -585,6 +624,7 @@ class SSLScanner:
                     cipher = ssock.cipher()
                     version = ssock.version()
 
+                    result["assessed"] = True
                     result["protocol_version"] = version
                     result["cipher_suite"] = cipher[0] if cipher else "Unknown"
                     result["certificate_valid"] = True
@@ -1879,6 +1919,9 @@ class WordPressVulnScanner:
                 cvss_score=top["cvss"],
             ))
             Logger.error(f"Vulnerable component: {label} ({len(vulns)} known vulnerabilities)")
+        unchecked = [c["name"] for c in components if c["version"] and not c["checked"]]
+        if unchecked:
+            Logger.warning(f"Không tra cứu được dữ liệu lỗ hổng cho: {', '.join(unchecked[:8])}. Nên quét lại sau.")
         unknown = [c["name"] for c in components if not c["version"]]
         if unknown:
             Logger.info(f"Version not exposed, not assessed: {', '.join(unknown[:8])}")
@@ -1931,7 +1974,7 @@ class SecretScanner:
                                     cvss_score=7.5
                                 ))
                                 Logger.error(f"SENSITIVE DATA EXPOSED: {name} in {js_url}")
-            except:
+            except Exception:
                 pass
 
         return result
@@ -1944,7 +1987,10 @@ class ReconScanner:
         try:
             import uuid
             random_path = f"/{uuid.uuid4().hex[:12]}_not_exist"
-            status_404, _, body_404 = client.get(base_url + random_path, allow_redirects=False)
+            status_404, headers_404, body_404 = client.get(base_url + random_path, allow_redirects=False)
+            # A site that refuses even a made-up path hides whether the sensitive ones exist
+            result["paths_blocked"] = (status_404 <= 0 or status_404 in (403, 406, 429, 503)
+                                       or is_challenge(headers_404, body_404))
             if status_404 == 200:
                 baseline_200_length = len(body_404)
         except Exception:
@@ -1998,6 +2044,7 @@ class ReconScanner:
 
         common_ports = [80, 443, 8080, 8443, 3000, 5000, 8000, 9000] if active else []
         for port in common_ports:
+            client.check_cancelled()
             try:
                 # Raises on closed ports and on non-public IPs (SSRF guard)
                 sock = safe_create_connection((domain, port), timeout=1)
@@ -2084,6 +2131,7 @@ class ReconScanner:
                 Logger.warning(f"Dangerous HTTP methods: {dangerous}")
 
         if REQUESTS_AVAILABLE:
+            client.check_cancelled()
             try:
                 resp = requests.request('TRACE', url, timeout=5)
                 if resp.status_code == 200:
@@ -2098,7 +2146,7 @@ class ReconScanner:
                         cvss_score=3.7
                     ))
                     Logger.error("TRACE method enabled - XST vulnerability!")
-            except:
+            except Exception:
                 pass
 
         return result
@@ -2256,6 +2304,14 @@ class ReportGenerator:
                 continue
             try:
                 is_pass = config["check"](data)
+                gap = data.get('coverage', {}).get(config.get("area"))
+                if is_pass and gap:
+                    results[key] = {
+                        "id": config["id"], "std": config["std"], "name": config["name"],
+                        "desc": config["desc"], "status": "NOT_TESTED",
+                        "evidence": f"Chưa đánh giá được: {COVERAGE_REASONS[gap]}."
+                    }
+                    continue
                 results[key] = {
                     "id": config["id"],
                     "std": config["std"],
@@ -2340,6 +2396,10 @@ class ReportGenerator:
                 "> Request an authorized deep scan for full coverage.",
                 ""
             ]
+        if data.get('coverage'):
+            md += ["> [!WARNING]", "> Các hạng mục chưa đánh giá được, không nên hiểu là an toàn:"]
+            md += [f"> - {COVERAGE_LABELS[a]}: {COVERAGE_REASONS[r]}" for a, r in data['coverage'].items()]
+            md.append("")
         return md
 
     @staticmethod
@@ -2935,6 +2995,27 @@ class WebSecAuditor:
         self.client = HTTPClient(timeout_seconds=15)
         self.findings = []
         self.callback = callback
+        # Set when the scan ends without results, for the operator
+        self.failure = None
+
+    def cancel(self) -> None:
+        self.client.cancel()
+
+    @staticmethod
+    def _coverage(ssl_result, points, injection_counts, recon_result, path_counts) -> Dict[str, str]:
+        """Report areas that could not be tested, with a reason code. Areas left out were tested."""
+        gaps = {}
+        if ssl_result.get("assessed") is False:
+            gaps["tls"] = "unreachable"
+        sent, refused, _ = injection_counts
+        if not points:
+            gaps["injection"] = "no_inputs"
+        elif sent and refused * 2 >= sent:
+            gaps["injection"] = "blocked"
+        sent, _, throttled = path_counts
+        if recon_result.get("paths_blocked") or (sent and throttled * 2 >= sent):
+            gaps["exposure"] = "blocked"
+        return gaps
 
     def print_banner(self):
         banner = f"""
@@ -2958,6 +3039,7 @@ class WebSecAuditor:
             domain = get_domain(target_url)
         except ValueError as e:
             Logger.error(f"Security Alert: {e}")
+            self.failure = "Địa chỉ không hợp lệ, không phân giải được hoặc thuộc mạng nội bộ."
             return None
 
         Logger.info(f"Starting {'full' if active else 'passive'} scan for: {target_url}")
@@ -2967,12 +3049,22 @@ class WebSecAuditor:
 
         if status <= 0:
             Logger.error(f"Cannot connect to target: {body}")
+            self.failure = "Không kết nối được tới website."
+            return None
+
+        # Grading an error or anti-bot page would hand the client a good grade for a site nobody assessed
+        problem = landing_problem(status, headers, body)
+        if problem:
+            Logger.error(problem)
+            self.failure = problem
             return None
 
         Logger.success(f"Target reachable (HTTP {status})")
 
         Logger.scan("Phase 2/12: SSL/TLS analysis...")
         ssl_result = SSLScanner.scan(domain, self.findings)
+
+        self.client.check_cancelled()
 
         Logger.scan("Phase 3/12: Security headers assessment...")
         header_result = HeaderScanner.scan(target_url, headers, self.findings)
@@ -2984,10 +3076,12 @@ class WebSecAuditor:
         points = collect_injection_points(target_url, body, asset_results) if active else []
         if active:
             Logger.info(f"Found {len(points)} parameterized endpoint(s) to test.")
+        before = self.client.counts()
         xss_result = XSSScanner.scan(target_url, self.client, body, self.findings, active=active, points=points)
 
         Logger.scan("Phase 5/12: SQL Injection (SQLi) analysis" + ("..." if active else " skipped (passive mode)"))
         sqli_result = SQLIScanner.scan(target_url, self.client, self.findings, points=points) if active else {}
+        injection_counts = tuple(b - a for a, b in zip(before, self.client.counts()))
 
         Logger.scan("Phase 6/12: WordPress backend quality analysis" + ("..." if active else " skipped (passive mode)"))
         cms_result = WordPressQualityAnalyzer.scan(target_url, self.client, body, self.findings) if active else {}
@@ -2998,7 +3092,12 @@ class WebSecAuditor:
         secret_result = SecretScanner.scan(target_url, self.client, body, self.findings)
 
         Logger.scan("Phase 8/12: Deep reconnaissance and sensitive path detection...")
+        before = self.client.counts()
         recon_result = ReconScanner.scan(target_url, domain, self.client, self.findings, active=active)
+        path_counts = tuple(b - a for a, b in zip(before, self.client.counts()))
+        coverage = self._coverage(ssl_result, points, injection_counts, recon_result, path_counts) if active else {}
+        for area, reason in coverage.items():
+            Logger.warning(f"{COVERAGE_LABELS[area]}: chưa đánh giá được ({COVERAGE_REASONS[reason]})")
 
         Logger.scan("Phase 9/12: Professional SEO Audit...")
         seo_result = SEOAnalyzer.analyze(target_url, body, headers, client=self.client)
@@ -3015,6 +3114,7 @@ class WebSecAuditor:
             "target": target_url,
             "domain": domain,
             "scan_mode": "full" if active else "passive",
+            "coverage": coverage,
             "findings": [f.to_dict() for f in self.findings],
             "findings_objs": self.findings, # Needed for _calculate_risk
             "ssl": ssl_result,

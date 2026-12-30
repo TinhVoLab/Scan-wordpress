@@ -33,6 +33,26 @@ export const GRADE_TEXT = {
   F: 'Nguy cơ cao: cần hành động ngay để tránh sự cố.',
 };
 
+// Shown in place of a grade when the parts that matter most could not be tested
+export const NO_GRADE = '–';
+export const NO_GRADE_TEXT = 'Chưa đủ dữ liệu để xếp hạng: các hạng mục quan trọng chưa kiểm tra được.';
+
+// Reason codes from the engine's `coverage`, plus the ones derived here for WordPress components
+const GAP_TEXT = {
+  unreachable: 'không kết nối được cổng HTTPS',
+  no_inputs: 'không tìm thấy trang nào nhận tham số để kiểm thử',
+  blocked: 'website chặn request kiểm thử',
+  lookup_failed: 'không tra cứu được dữ liệu lỗ hổng',
+  no_version: 'website không để lộ phiên bản',
+};
+
+// Why the WordPress area cannot be called clean, or null when every known version was looked up
+function componentGap(components) {
+  if (components.some((c) => c.version && c.checked === false)) return 'lookup_failed';
+  if (components.length && components.every((c) => !c.version)) return 'no_version';
+  return null;
+}
+
 const worstOf = (items) => SEVERITY_ORDER.find((s) => items.some((f) => f.severity === s)) || null;
 
 const scoreOf = (items) => Math.max(0, 100 - Math.min(100, items.reduce((sum, f) => sum + (PENALTY[f.severity] || 0), 0)));
@@ -62,21 +82,40 @@ export function analyze(results, previous) {
   const hasComponents = Boolean(results.cms?.components?.length);
   const areas = AREAS.filter((a) => !a.requiresComponents || hasComponents).map((a) => {
     const items = security.filter((f) => a.categories.includes(f.category));
+    const gapCode = a.id === 'components' ? componentGap(results.cms.components) : results.coverage?.[a.id];
+    const gap = gapCode ? GAP_TEXT[gapCode] || 'không kiểm tra được' : null;
+    // Real findings are still graded; only an apparently clean area is withheld
+    if (gap && !items.some((f) => f.severity !== 'info')) {
+      return { ...a, count: items.length, gap, measured: false, score: null, grade: null };
+    }
     const score = scoreOf(items);
-    return { ...a, count: items.length, score, grade: gradeOf(score, worstOf(items)) };
+    return { ...a, count: items.length, gap, measured: true, score, grade: gradeOf(score, worstOf(items)) };
   });
-  // Overall: average of areas, then capped by the worst finding
-  const overallScore = Math.round(areas.reduce((s, a) => s + a.score, 0) / areas.length);
+  const measured = areas.filter((a) => a.measured);
+  const isMeasured = (id) => measured.some((a) => a.id === id);
+  const gaps = areas.filter((a) => a.gap).map((a) => ({ id: a.id, name: a.name, reason: a.gap, partial: a.measured }));
+  // Overall: average of the measured areas, then capped by the worst finding. With neither attack
+  // tests nor exposed files checked, headers and TLS alone say too little to grade the site.
+  const graded = isMeasured('injection') || isMeasured('exposure');
+  const overallScore = graded ? Math.round(measured.reduce((s, a) => s + a.score, 0) / measured.length) : null;
   const worst = worstOf(security);
-  const overallGrade = gradeOf(overallScore, worst);
-  const capped = overallGrade !== gradeOf(overallScore, null) ? worst : null;
+  const overallGrade = graded ? gradeOf(overallScore, worst) : null;
+  const capped = graded && overallGrade !== gradeOf(overallScore, null) ? worst : null;
 
   const plan = [0, 1, 2].map((b) => groups.filter((g) => g.bucket === b));
 
   let comparison = null;
   if (previous) {
-    const prevTitles = new Set((previous.findings || []).filter((f) => f.category !== 'SEO').map((f) => f.title));
-    const curTitles = new Set(security.map((f) => f.title));
+    // Compare only what both assessments could test: an issue is not fixed because this scan
+    // missed its area, nor new because the last one did
+    const gapNow = new Set(gaps.map((g) => g.id));
+    const gapBefore = new Set(previous.gaps || []);
+    const areaOf = (f) => AREAS.find((a) => a.categories.includes(f.category))?.id;
+    const before = (previous.findings || []).filter((f) => f.category !== 'SEO');
+    const allPrev = new Set(before.map((f) => f.title));
+    const allCur = new Set(security.map((f) => f.title));
+    const prevTitles = new Set(before.filter((f) => !gapNow.has(areaOf(f)) || allCur.has(f.title)).map((f) => f.title));
+    const curTitles = new Set(security.filter((f) => !gapBefore.has(areaOf(f)) || allPrev.has(f.title)).map((f) => f.title));
     comparison = {
       date: previous.savedAt,
       prevGrade: previous.grade,
@@ -87,5 +126,5 @@ export function analyze(results, previous) {
     comparison.added = [...new Set(comparison.added)];
   }
 
-  return { groups, counts, areas, overallScore, overallGrade, capped, plan, comparison, total: security.length };
+  return { groups, counts, areas, gaps, overallScore, overallGrade, capped, plan, comparison, total: security.length };
 }

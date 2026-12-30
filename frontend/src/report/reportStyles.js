@@ -119,6 +119,9 @@ h3.sub { font-size: 11.5pt; font-weight: 700; margin: 9mm 0 3.5mm; }
 .track i { display: block; height: 100%; border-radius: 1mm; }
 .track .b-A { background: var(--sev-low); } .track .b-B { background: var(--grade-b); } .track .b-C { background: var(--sev-medium); }
 .track .b-D { background: var(--sev-high); } .track .b-F { background: var(--sev-critical); }
+.area-gap { text-align: right; font-size: 9pt; font-weight: 600; color: var(--ink-2); }
+.gaps { margin-top: 5mm; padding: 4mm 5mm; border: 1px solid var(--rule); break-inside: avoid; }
+.gaps h4 { margin: 0 0 1mm; } .gaps p { margin: 0 0 1mm; } .gaps ul { margin: 0; padding-left: 5mm; }
 .area-grade { width: 8mm; text-align: right; font-weight: 800; font-size: 11pt; }
 
 .priorities { display: grid; gap: 5mm; }

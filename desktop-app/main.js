@@ -3,13 +3,14 @@ const path = require('path');
 const { spawn } = require('child_process');
 const fs = require('fs');
 const http = require('http');
+const os = require('os');
 const net = require('net');
 const { pathToFileURL } = require('url');
 
 const crypto = require('crypto');
 
 // Chosen at startup (free random port); a fixed port lets another program impersonate the backend
-let BACKEND_PORT = Number(process.env.PORT) || 0;
+let BACKEND_PORT = 0;
 const settingsFile = () => path.join(app.getPath('userData'), 'settings.json');
 const BACKEND_TOKEN = process.env.SCAN_API_KEY || crypto.randomBytes(16).toString('hex');
 // The backend echoes this id on "/", proving the process on the port is the one we spawned
@@ -21,6 +22,7 @@ const MAX_WAIT_SECONDS = 40;
 
 let mainWindow;
 let backendProcess;
+let quitting = false;
 
 function getBackendPath() {
     const packagedPath = path.join(process.resourcesPath, 'xdscan-engine');
@@ -88,10 +90,12 @@ function createWindow() {
     mainWindow.on('closed', () => { mainWindow = null; });
 }
 
+const osUser = () => { try { return os.userInfo().username; } catch { return ''; } };
+
 function startBackend() {
     const backendPath = getBackendPath();
     console.log(`Starting backend at: ${backendPath}`);
-    backendProcess = spawn(backendPath, [], {
+    const child = spawn(backendPath, [], {
         env: {
             ...process.env,
             SCAN_API_KEY: BACKEND_TOKEN,
@@ -102,14 +106,41 @@ function startBackend() {
             ALLOWED_ORIGINS: 'file://,null',
             RATE_LIMIT_PER_HOUR: '1000',
             XDSCAN_SETTINGS: settingsFile(),
+            XDSCAN_VERSION: app.getVersion(),
+            XDSCAN_OS_USER: osUser(),
             AUDIT_LOG_FILE: path.join(app.getPath('userData'), 'scan-audit.jsonl'),
         },
         shell: false,
         stdio: ['ignore', 'pipe', 'pipe'],
     });
-    backendProcess.stdout.on('data', (data) => { console.log(`Backend: ${data}`); });
-    backendProcess.stderr.on('data', (data) => { console.error(`Backend Error: ${data}`); });
-    backendProcess.on('close', (code) => { console.log(`Backend process exited with code ${code}`); });
+    backendProcess = child;
+    child.stdout.on('data', (data) => { console.log(`Backend: ${data}`); });
+    child.stderr.on('data', (data) => { console.error(`Backend Error: ${data}`); });
+    const gone = (reason) => {
+        console.log(`Backend stopped: ${reason}`);
+        if (backendProcess === child) backendProcess = null;
+    };
+    child.on('error', (err) => gone(err.message));
+    // 'exit', not 'close': a leftover child of the engine can hold the output pipes open
+    child.on('exit', (code) => gone(`exit code ${code}`));
+}
+
+// Opens the window with a running engine behind it. On macOS the app outlives its window, so
+// this also runs when the window is reopened, and restarts an engine that has died meanwhile.
+let opening = null;
+function openApp() {
+    opening ??= (async () => {
+        if (!backendProcess) {
+            // A new port each time: the previous one may still be held by a dying engine
+            BACKEND_PORT = Number(process.env.PORT) || await freePort();
+            startBackend();
+        }
+        const ready = await waitForHTTP('127.0.0.1', BACKEND_PORT, MAX_WAIT_SECONDS * 1000);
+        if (!ready) console.error(`Backend did not start on port ${BACKEND_PORT} within ${MAX_WAIT_SECONDS}s`);
+        if (quitting) return;
+        if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    })().finally(() => { opening = null; });
+    return opening;
 }
 
 // --- Navigation lockdown ---
@@ -217,26 +248,20 @@ ipcMain.handle('save-scan', trusted((_event, domain, entry) => {
     return true;
 }));
 
-app.whenReady().then(async () => {
-    if (!BACKEND_PORT) BACKEND_PORT = await freePort();
-    startBackend();
-    const ready = await waitForHTTP('127.0.0.1', BACKEND_PORT, MAX_WAIT_SECONDS * 1000);
-    if (!ready) {
-        console.error(`Backend did not start on port ${BACKEND_PORT} within ${MAX_WAIT_SECONDS}s`);
-    }
-    createWindow();
-    if (ready && mainWindow) {
-        mainWindow.webContents.send('backend-ready');
-    }
+app.whenReady().then(() => {
+    openApp();
     app.on('activate', () => {
-        if (BrowserWindow.getAllWindows().length === 0) createWindow();
+        if (BrowserWindow.getAllWindows().length === 0) openApp();
     });
 });
 
+// On macOS the engine keeps running with the app; closing the window still stops a running scan,
+// because the engine cancels it when the window's connection drops
 app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit();
-    if (backendProcess) { backendProcess.kill(); }
 });
+
+app.on('before-quit', () => { quitting = true; });
 
 app.on('will-quit', () => {
     if (backendProcess) { backendProcess.kill(); }
